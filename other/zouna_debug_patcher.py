@@ -1,0 +1,549 @@
+#!/usr/bin/env python3
+"""
+Zouna engine patcher (version 7) - Windows versions of the Asobo Studio / Black Sheep Studio games:
+Ratatouille, WALL-E, (Disney-Pixar) Up, Garfield 2, CT Special Forces: Nemesis Strike,
+The Mummy: The Animated Series, Sitting Ducks, Championsheep Rally, The Ugly Duckling and Me, Noddy Taxi.
+
+It only changes bytes that are already in the EXE: it adds no code of its own and leaves no mark.
+
+OPTIONS (pick one or several)
+    speedfix  Steadier game speed.
+              WALL-E, Up: the game clock keeps its full precision, so the game no longer speeds up
+                  after running for a long time (Direct3D is told to leave the FPU precision alone).
+              CT Special Forces: the game clock starts with the game instead of with Windows.
+              The Mummy, Sitting Ducks, Championsheep Rally, Ugly Duckling, Noddy Taxi: the CPU
+                  speed is measured for 3 seconds at start-up instead of 0.25, so the game speed no
+                  longer differs by up to 7% from one launch to the next. Start-up takes 3 s longer.
+              Ratatouille, Garfield 2: no byte fix exists (restart the game every day or so).
+    windowed  Run in a window (Ratatouille, Garfield 2, CT Special Forces, Mummy, Sitting Ducks), with the
+              right-click developer menu switched off. WALL-E and Up keep their own -W switch and only
+              lose the right-click menu; the Black Sheep games keep their startup script / Alt+Enter
+              and have no right-click menu anyway.
+    debug     Developer features:
+              - the console window (all games; in the Asobo games its tab pages work again)
+              - the right-click developer menu, also in full screen (Asobo games)
+              - WALL-E: the hidden button codes (still need 'EnableDebugTools' in User.tsc)
+              - Black Sheep games: plain-text .tsc scripts load again (before the ciphered .csc)
+    all       all three (the default)
+
+EASY WAY (Windows)
+    Drag the game's EXE onto this file. It asks which options you want (Enter = all).
+
+COMMAND LINE
+    python zouna_debug_patcher.py "C:\\Games\\WALL-E\\WALL-E.exe"                     ask, then patch
+    python zouna_debug_patcher.py "...\\WALL-E.exe" -f speedfix,debug                 only these options
+    python zouna_debug_patcher.py "...\\WALL-E.exe" -f all --check                    show the changes, write nothing
+    python zouna_debug_patcher.py "...\\WALL-E.exe" --restore                         undo
+    python zouna_debug_patcher.py "...\\WALL-E.exe" -f debug -o patched.exe           write a separate file
+
+ALREADY POSSIBLE WITHOUT A PATCH
+    User.tsc (Asobo games, one command per line, next to the EXE): EnableDebugTools (button codes),
+    EnablePopupMenu 1 (gray menu), EnableDebugViewport (Up), EnableL2R2, DisableIngameConsole, DisplayFPS.
+    WALL-E and Up: -W on the command line for a window. Black Sheep games: startup script or Alt+Enter.
+
+The original is kept next to the EXE as <name>.exe.original. Running the patcher again always starts
+from that original, so you can change your mind about the options at any time.
+
+Needs Python 3.8 or newer. No other packages.
+"""
+import argparse
+import os
+import re
+import struct
+import sys
+
+BACKUP_SUFFIX = ".original"
+OPTIONS = ["speedfix", "windowed", "debug"]
+
+OLD_ASOBO = ("The Mummy: The Animated Series", "Sitting Ducks")
+BLACK_SHEEP = ("Championsheep Rally", "The Ugly Duckling and Me", "Noddy Taxi")
+
+# How each game is recognised: a text that only its EXE contains.
+SIGNS = [
+    (b"RATATOUILLE_RT07", "Ratatouille"), (b"Ratatouille_Pack_External", "Ratatouille"),
+    (b"Disney/Pixar WALL-E", "WALL-E"), (b"Disney/Pixar UP", "Up"),
+    (b"Asobo Studio\\GARFIELD", "Garfield 2"), (b"CTFGameMgr_C", "CT Special Forces: Nemesis Strike"),
+    (b"Asobo Studio\\The Mummy", "The Mummy: The Animated Series"), (b"DuckGameMgr_Z", "Sitting Ducks"),
+    (b"CHAMPIONSHEEP", "Championsheep Rally"), (b"BREAKER_UGLYHAPPY", "The Ugly Duckling and Me"),
+    (b"NODDY_FX_MINIGAME_MAP", "Noddy Taxi"),
+]
+
+
+class PatchError(Exception):
+    """A problem we can explain to the user."""
+
+
+# --------------------------------------------------------------------------- small PE (EXE) reader
+
+class Exe:
+    def __init__(self, data):
+        self.d = bytearray(data)
+        if self.d[:2] != b"MZ":
+            raise PatchError("this is not a Windows EXE file. (The .x86 and .ppc files are the Mac versions; "
+                             "this patcher only handles the Windows ones.)")
+        self.pe = self._u32(0x3C)
+        if self.d[self.pe:self.pe + 4] != b"PE\0\0" or self._u16(self.pe + 4) != 0x14C:
+            raise PatchError("this is not a 32-bit Windows program.")
+        count = self._u16(self.pe + 6)
+        self.opt = self.pe + 24
+        self.base = self._u32(self.opt + 28)
+        self.sections = []
+        table = self.opt + self._u16(self.pe + 20)
+        for i in range(count):
+            h = table + 40 * i
+            vsize, va, rsize, raw = struct.unpack_from("<4I", self.d, h + 8)
+            self.sections.append(dict(name=bytes(self.d[h:h + 8]).rstrip(b"\0"), vsize=vsize, va=va,
+                                      rsize=rsize, raw=raw))
+        self.text = next((s for s in self.sections if s["name"] == b".text"), None)
+        self.rdata = next((s for s in self.sections if s["name"] == b".rdata"), None)
+        if not self.text or not self.rdata:
+            raise PatchError("the EXE has an unusual layout - it may be packed or copy-protected.")
+
+    def _u16(self, o):
+        return struct.unpack_from("<H", self.d, o)[0]
+
+    def _u32(self, o):
+        return struct.unpack_from("<I", self.d, o)[0]
+
+    def off(self, va):
+        rva = va - self.base
+        for s in self.sections:
+            if s["va"] <= rva < s["va"] + s["rsize"]:
+                return rva - s["va"] + s["raw"]
+        raise PatchError("internal: address 0x%X is outside the file" % va)
+
+    def va(self, off):
+        for s in self.sections:
+            if s["raw"] <= off < s["raw"] + s["rsize"]:
+                return off - s["raw"] + s["va"] + self.base
+        raise PatchError("internal: offset 0x%X is outside the sections" % off)
+
+    def resource(self, rtype, rid):
+        """File offset and size of the first language version of a numbered resource, or None."""
+        rva = self._u32(self.opt + 96 + 16)
+        if not rva:
+            return None
+        root = self.off(self.base + rva)
+
+        def child(table, wanted):
+            named, ids = struct.unpack_from("<HH", self.d, table + 12)
+            for i in range(named + ids):
+                name, target = struct.unpack_from("<II", self.d, table + 16 + 8 * i)
+                if wanted is None or (not name & 0x80000000 and name == wanted):
+                    return target
+            return None
+
+        t = child(root, rtype)
+        t = t is not None and t & 0x80000000 and child(root + (t & 0x7FFFFFFF), rid)
+        t = t and t & 0x80000000 and child(root + (t & 0x7FFFFFFF), None)
+        if not t or t & 0x80000000:
+            return None
+        data_rva, size = struct.unpack_from("<II", self.d, root + t)
+        return self.off(self.base + data_rva), size
+
+    def constant(self, fmt, value, what):
+        """Address of a read-only constant (e.g. the double 3.0) that the game's own code already uses."""
+        s, size = self.rdata, struct.calcsize(fmt)
+        packed = struct.pack(fmt, value)
+        text = bytes(self.d[self.text["raw"]:self.text["raw"] + self.text["rsize"]])
+        pos = self.d.find(packed, s["raw"], s["raw"] + s["rsize"])
+        while pos >= 0:
+            va = self.va(pos)
+            if va % size == 0 and struct.pack("<I", va) in text:
+                return va
+            pos = self.d.find(packed, pos + 1, s["raw"] + s["rsize"])
+        raise PatchError("could not find the constant %s for '%s'." % (value, what))
+
+    def fix_checksum(self):
+        pos = self.opt + 64
+        struct.pack_into("<I", self.d, pos, 0)
+        padded = bytes(self.d) + b"\0" * (-len(self.d) % 4)
+        total = sum(struct.unpack("<%dI" % (len(padded) // 4), padded))
+        while total >> 16:
+            total = (total & 0xFFFF) + (total >> 16)
+        struct.pack_into("<I", self.d, pos, (total + len(self.d)) & 0xFFFFFFFF)
+
+
+def pattern(text):
+    """'8B ?? (?? ??) [6A 00|50]' -> regex. ?? is any byte, brackets capture, [a|b] is either."""
+    out = b""
+    for tok in re.findall(r"\(|\)|\[|\]|\||\?\?|[0-9A-F]{2}", text):
+        out += {"(": b"(", ")": b")", "[": b"(?:", "]": b")", "|": b"|", "??": b"."}.get(tok) \
+            or re.escape(bytes.fromhex(tok))
+    return re.compile(out, re.S)
+
+
+def find(exe, what, *texts, expect=(1,), start=None, end=None):
+    """Find a byte signature in the program code. Must match exactly the expected number of times."""
+    s = exe.text
+    lo = s["raw"] if start is None else start
+    hi = s["raw"] + s["rsize"] if end is None else end
+    hits = []
+    for t in texts:
+        hits += list(pattern(t).finditer(exe.d, lo, hi))
+    if len(hits) not in expect:
+        raise PatchError("could not find the code for '%s' (%d matches). This EXE is a version the patcher "
+                         "does not know, or it is already modified or copy-protected." % (what, len(hits)))
+    return hits
+
+
+def u32(b):
+    return struct.unpack("<I", b)[0]
+
+
+# --------------------------------------------------------------------------- the patches
+# Every patch changes bytes in place. Nothing is added to the EXE.
+
+class Patcher:
+    def __init__(self, exe, game):
+        self.exe = exe
+        self.game = game
+        self.log = []
+        self.notes = []
+
+    def write(self, off, new, why):
+        old = bytes(self.exe.d[off:off + len(new)])
+        if old != new:
+            self.exe.d[off:off + len(new)] = new
+            self.log.append((off, old, bytes(new), why))
+
+    def note(self, option, text):
+        self.notes.append("%s: %s" % (option, text))
+
+    # ---- speedfix ---------------------------------------------------------------------------
+    def speedfix(self):
+        g = self.game
+        if g in ("WALL-E", "Up"):
+            # The game clock is a double, but the Direct3D device is created without
+            # D3DCREATE_FPU_PRESERVE (2), so Direct3D drops the FPU to 24-bit precision and the
+            # clock gets coarse after hours of running. "or ecx, 4" -> "or ecx, 6".
+            m = find(self.exe, "Direct3D device flags", "83 C9 (04) 56 51 89 4C 24 ??")[0]
+            self.write(m.start(1), b"\x06", "speedfix: Direct3D keeps the FPU precision (FPU_PRESERVE)")
+        elif g == "CT Special Forces: Nemesis Strike":
+            # The game clock uses timer mode 4 (time since Windows started); mode 5 is the same
+            # counter measured from the game's start-up.
+            m = find(self.exe, "game clock", "6A (04) E8 ?? ?? ?? ?? 59 C3 90 90 90 90 90 90 90 E9 EB FF FF FF")[0]
+            self.write(m.start(1), b"\x05", "speedfix: game clock counts from game start (timer mode 5)")
+        elif g in OLD_ASOBO:
+            # Start-up measures the CPU speed: wait until GetTickCount has gone up by 250, then
+            # seconds per cycle = 0.25 / cycles. Wait 3000 instead and divide 3.0 (a constant the
+            # game already has) instead of 0.25.
+            m = find(self.exe, "CPU speed measurement",
+                     "81 C6 (FA 00 00 00) FF D7 3B C6 72 FA 8D 44 24 ?? 50 E8 ?? ?? ?? ?? DF 6C 24 ?? 83 C4 04 "
+                     "DC 3D (?? ?? ?? ??)")[0]
+            three = self.exe.constant("<d", 3.0, "CPU speed measurement")
+            self.write(m.start(1), struct.pack("<I", 3000), "speedfix: measure the CPU speed for 3000 ms")
+            self.write(m.start(2), struct.pack("<I", three), "speedfix: ... and divide 3.0 s by the cycles")
+        elif g in BLACK_SHEEP:
+            # Same measurement, but cycles per second = cycles (in units of 65536) * 65536 * 4.0.
+            # Wait 3000 and multiply by 1/3 instead of 4.0.
+            m = find(self.exe, "CPU speed measurement", "81 C6 (FA 00 00 00) FF D7 3B C6 72 FA 0F 31")[0]
+            four = None
+            for x in pattern("D8 0D (?? ?? ?? ??)").finditer(self.exe.d, m.end(), m.end() + 0x60):
+                addr = u32(x.group(1))
+                if struct.unpack("<f", struct.pack("<I", self.exe._u32(self.exe.off(addr))))[0] == 4.0:
+                    four = x
+                    break
+            if not four:
+                raise PatchError("could not find the code for 'CPU speed measurement'.")
+            third = self.exe.constant("<f", 1 / 3, "CPU speed measurement")
+            self.write(m.start(1), struct.pack("<I", 3000), "speedfix: measure the CPU speed for 3000 ms")
+            self.write(four.start(1), struct.pack("<I", third), "speedfix: ... and multiply by 1/3 instead of 4")
+        else:
+            self.note("speedfix", "no byte fix for %s (its clock is a 32-bit number); restart the game "
+                                  "every day or so" % g)
+
+    # ---- windowed ---------------------------------------------------------------------------
+    # The Direct3D setup ORs "full screen" into the options and sets params.Windowed = FALSE.
+    # Instead, the instruction that wrote the options stores a register that holds 1 into
+    # params.Windowed, and the later Windowed = FALSE store becomes NOPs.
+    def windowed(self):
+        g = self.game
+        if g in BLACK_SHEEP:
+            self.note("windowed", "not patched - use the startup script or Alt+Enter (these games have no "
+                                  "right-click menu)")
+            return
+        if g in ("WALL-E", "Up"):
+            self.note("windowed", "start the game with -W for a window" +
+                      ("" if "debug" in self.chosen else "; this option only switches off the right-click menu"))
+        else:
+            self._window()
+        if "debug" not in self.chosen:        # debug wants the menu, and wins
+            self._rightclick(always=False)
+
+    def _window(self):
+        e = self.exe
+        c7 = "C7 [85|87] ?? ?? 00 00 00 00 00 80 "
+        variants = [
+            # Ratatouille US/UK: eax = 1
+            ("eax", c7 + "(09 05 ?? ?? ?? ??) 8B 95 ?? ?? 00 00 8B 85 ?? ?? 00 00 52 8B 54 24 ?? 52 "
+                         "(89 8D ?? ?? 00 00) 89 0E"),
+            # Ratatouille RU: eax = 1
+            ("eax", c7 + "8B 35 ?? ?? ?? ?? 83 C4 04 0B F0 (89 35 ?? ?? ?? ??) 8B 85 ?? ?? 00 00 "
+                         "8D B5 ?? ?? 00 00 56 57 52 8B 95 ?? ?? 00 00 52 8B 54 24 ?? 52 53 (89 8D ?? ?? 00 00) 89 0E"),
+            # Garfield 2: edx = 1
+            ("edx", c7 + "8B 35 ?? ?? ?? ?? 83 C4 04 0B F2 (89 35 ?? ?? ?? ??) 8D B5 ?? ?? 00 00 56 50 "
+                         "8B 85 ?? ?? 00 00 53 50 8B 44 24 ?? 50 (89 8D ?? ?? 00 00)"),
+            # Sitting Ducks, The Mummy, CT Special Forces (older Direct3D 9 setup): eax = 1
+            ("eax", c7 + "8B 0D ?? ?? ?? ?? 83 C4 ?? 0B C8 [89 5C 24 14|C7 44 24 1C 47 00 00 00|] "
+                         "(89 0D ?? ?? ?? ??) ([89 9F|89 BD|89 9D] ?? ?? 00 00)"),
+        ]
+        for reg, text in variants:
+            hits = find(e, "windowed mode", text, expect=(0, 1))
+            if hits:
+                m = hits[0]
+                win = bytes(e.d[m.start(2):m.end(2)])          # 89 <modrm> <disp32>
+                modrm = (win[1] & 0xC7) | {"eax": 0x00, "edx": 0x10}[reg]
+                self.write(m.start(1), bytes([0x89, modrm]) + win[2:],
+                           "windowed: Direct3D Windowed = TRUE, no full screen option")
+                self.write(m.start(2), b"\x90" * 6, "windowed: drop the original Windowed = FALSE")
+                return
+        raise PatchError("could not find the code for 'windowed mode'. This EXE is a version the patcher "
+                         "does not know, or it is already modified or copy-protected.")
+
+    # ---- the right-click developer menu (Asobo games) ----------------------------------------
+    # Its handler starts with "if (full screen) return". always=True: the jump goes nowhere, so the
+    # menu also opens in full screen. always=False: the jump is always taken, so it never opens.
+    # Up: right-click opens the Windows menu, otherwise the gray menu is updated; there
+    # always=False sends every frame to the gray-menu branch instead.
+    def _rightclick(self, always):
+        e = self.exe
+        if self.game == "Up":
+            m = find(e, "right-click menu", "83 E0 01 33 C9 0B C1 75 (??) A1 ?? ?? ?? ?? 38 48 1D (74) ??")[0]
+            if always:
+                self.write(m.start(1), b"\x00", "debug: right-click menu also in full screen")
+            else:
+                self.write(m.start(2), b"\xEB", "windowed: no right-click menu (the gray menu stays)")
+            return
+        m = find(e, "right-click menu",
+                 "F6 05 ?? ?? ?? ?? 01 57 8B F9 (75) (??) A1 ?? ?? ?? ?? 80 78 1D 00 74",   # Ratatouille, WALL-E
+                 "A8 01 57 8B F9 (75) (??) A1 ?? ?? ?? ?? 8A 48 1D 84 C9 74",              # Garfield 2, CTSF
+                 "F6 05 ?? ?? ?? ?? 01 (75) (??) 81 7C 24 04 05 02 00 00 75")               # Mummy, Sitting Ducks
+        m = m[0]
+        if always:
+            self.write(m.start(2), b"\x00", "debug: right-click menu also in full screen")
+        else:
+            self.write(m.start(1), b"\xEB", "windowed: no right-click menu")
+
+    # ---- debug ------------------------------------------------------------------------------
+    def debug(self):
+        self._console()
+        if self.game in BLACK_SHEEP:
+            self._scripts()
+            self.note("debug", "the right-click menu was removed from these games (its handler is empty)")
+            return
+        self._rightclick(always=True)
+        if self.game in ("WALL-E", "Up"):
+            self._codes()
+
+    # WALL-E and Up: CheckDebugCode gives up when letter 0x16 of the PATCH_FLAGS string is a
+    # lower-case c. (The other lock, GameMgr->DebugTools, is switched on by EnableDebugTools.)
+    def _codes(self):
+        flags = list(re.finditer(rb"PATCH_FLAGS_p_D_b_[lL]_M_([cC])\0", self.exe.d))
+        if len(flags) != 1:
+            raise PatchError("could not find the PATCH_FLAGS string.")
+        if flags[0].group(1) == b"C":
+            self.note("debug", "the button codes are already unlocked in this EXE (capital C)")
+            return
+        self.write(flags[0].start(1), b"C", "debug: button codes (PATCH_FLAGS letter c -> C)")
+
+    # Asobo games: the console is a dialog (resource 109) created at startup but never shown.
+    # The "visible" style makes Windows show it when it is created. Right after creating it, the
+    # game sets console flag 0x40 ("console window active"), which shows the tab pages and sends the
+    # console text to the Message page; the set-flag function masks 0x40 off ("and eax, 0xFFFFFFBF"),
+    # so the mask becomes 0xFFFFFFFF. The Mummy and Sitting Ducks do the same with flag 0x01.
+    # Black Sheep games: GameFlag bit 0x80000 (set in the start value) stops the console window
+    # being created at all and silences console printing. Clearing it there brings both back.
+    def _console(self):
+        if self.game in BLACK_SHEEP:
+            self._gameflag_clear(0x80000, "console", "debug: console window (GameFlag start value without 0x80000)",
+                                 "F7 05 %s 00 00 08 00")
+            return
+        e = self.exe
+        m = find(e, "console tab pages",
+                 "8B 44 24 04 83 E0 (BF) 09 81 ?? ?? 00 00 C2 04 00",
+                 "8B 44 24 04 8B 91 (?? ?? 00 00) [83 E0|24] ([BF|FE]) 0B D0 89 91 (?? ?? 00 00) C2 04 00")[0]
+        if m.lastindex == 3 and m.group(1) != m.group(3):
+            raise PatchError("could not find the code for 'console tab pages'.")
+        mask = 1 if m.lastindex == 1 else 2
+        self.write(m.start(mask), b"\xFF", "debug: console tab pages and text (flag 0x%02X let through)"
+                   % (~m.group(mask)[0] & 0xFF))
+        res = e.resource(5, 109)
+        if not res:
+            raise PatchError("could not find the console window (dialog resource 109).")
+        off, size = res
+        tpl = bytes(e.d[off:off + size])
+        if "Console".encode("utf-16le") + b"\0\0" not in tpl:
+            raise PatchError("dialog resource 109 is not the console window.")
+        style_at = off + (12 if tpl[:4] == b"\x01\x00\xFF\xFF" else 0)
+        style = e._u32(style_at)
+        self.write(style_at, struct.pack("<I", style | 0x10000000), "debug: console window shown (WS_VISIBLE)")
+
+    # Black Sheep games: the script loaders try <name>.tsc as plain text unless GameFlag bit 0x40000
+    # is set, and then <name>.csc (lines stored with every byte NOT-ed). Retail sets the bit in the
+    # GameFlag start value, so only .csc files load.
+    def _scripts(self):
+        self._gameflag_clear(0x40000, "script loading", "debug: plain .tsc scripts (GameFlag start value "
+                                                         "without 0x40000)", None)
+
+    def _gameflag_clear(self, bit, what, why, test):
+        e = self.exe
+        found = []
+        for x in find(e, "GameFlag", "C7 05 (?? ?? ?? ??) (?? ?? ?? 00) C3", expect=range(1, 50)):
+            gf = x.group(1).hex(" ").upper()
+            n = len(list(pattern("F7 05 %s 00 00 04 00" % gf).finditer(e.d))) + \
+                len(list(pattern("A1 %s 83 C4 08 A9 00 00 04 00" % gf).finditer(e.d)))
+            if n == 2:
+                found.append(x)
+        if len(found) != 1:
+            raise PatchError("could not find the GameFlag start value (%d matches)." % len(found))
+        x = found[0]
+        if test and not list(pattern(test % x.group(1).hex(" ").upper()).finditer(e.d)):
+            raise PatchError("could not find the code for '%s'." % what)
+        value = u32(e.d[x.start(2):x.end(2)])        # current value: the other GameFlag patch may have run
+        if value & bit:
+            self.write(x.start(2), struct.pack("<I", value & ~bit), why)
+
+
+def identify(data):
+    for text, game in SIGNS:
+        if text in data:
+            return game
+    raise PatchError("this does not look like one of the supported Zouna engine games.")
+
+
+def patch(data, options, game=None):
+    """Returns (patched bytes, log, notes). Raises PatchError and changes nothing if anything is off."""
+    exe = Exe(data)
+    game = game or identify(data)
+    p = Patcher(exe, game)
+    p.chosen = options
+    for name in OPTIONS:
+        if name in options:
+            getattr(p, name)()
+    if p.log:
+        exe.fix_checksum()
+    return bytes(exe.d), p.log, p.notes
+
+
+# --------------------------------------------------------------------------- files and user interface
+
+def read(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def write_safely(path, data):
+    """Write to a temporary file first, so a crash can never leave half an EXE behind."""
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def parse_options(text):
+    chosen = []
+    for x in re.split(r"[,\s]+", text.strip().lower()) if text.strip() else ["all"]:
+        if x not in ["all"] + OPTIONS:
+            raise PatchError("unknown option: %s. Choose from: %s, all" % (x, ", ".join(OPTIONS)))
+        for y in (OPTIONS if x == "all" else [x]):
+            if y not in chosen:
+                chosen.append(y)
+    return chosen
+
+
+def run(args):
+    path = os.path.abspath(args.exe)
+    if not os.path.isfile(path):
+        raise PatchError("file not found: %s" % path)
+    backup = path + BACKUP_SUFFIX
+    have_backup = os.path.isfile(backup)
+    if args.restore:
+        if not have_backup:
+            raise PatchError("there is no %s next to the EXE, so there is nothing to undo." % os.path.basename(backup))
+        write_safely(path, read(backup))
+        os.remove(backup)
+        print("Restored the original EXE.")
+        return
+
+    current = read(path)
+    if have_backup and read(backup) != current:
+        # The patcher leaves no mark in the EXE: a different saved original means it was patched.
+        print("Already patched - starting again from the saved original.")
+        source = read(backup)
+    else:
+        source = current
+    Exe(source)                     # complains early about Mac files and the like
+    game = identify(source)
+    print("Game:    " + game)
+    if args.options is None:
+        if sys.stdin and sys.stdin.isatty():
+            args.options = input("Options (%s; several with commas; Enter = all): " % ", ".join(OPTIONS))
+        else:
+            args.options = "all"
+    options = parse_options(args.options)
+    print("Options: " + ", ".join(options))
+
+    result, log, notes = patch(source, options, game)
+    for n in notes:
+        print("  Note - " + n)
+    if not log:
+        if source is not current and not (args.check or args.output):
+            write_safely(path, source)
+            os.remove(backup)
+            print("\nNothing to patch for these options, so the original EXE is back in place.")
+        else:
+            print("\nNothing to change.")
+        return
+    print("Changes:")
+    for off, old, new, why in log:
+        print("  0x%06X  %-12s -> %-12s %s" % (off, old.hex(" "), new.hex(" "), why))
+
+    if args.check:
+        print("\nCheck only: everything was found, nothing was written.")
+        return
+    if args.output:
+        out = os.path.abspath(args.output)
+        if out in (path, backup):
+            raise PatchError("the output must be a different file from the game's EXE and its backup.")
+        write_safely(out, result)
+        print("\nWrote " + out)
+        return
+    if source is current and not have_backup:
+        write_safely(backup, current)
+    write_safely(path, result)
+    print("\nDone. The original is saved as " + os.path.basename(backup))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Patch Zouna engine games (Windows): speedfix, windowed, debug.")
+    ap.add_argument("exe", nargs="?", help="the game's EXE")
+    ap.add_argument("-f", "--options", "--features", dest="options",
+                    help="comma separated: speedfix, windowed, debug, or all (asked if left out)")
+    ap.add_argument("-o", "--output", help="write the patched EXE here instead of replacing it")
+    ap.add_argument("--check", action="store_true", help="show what would change, write nothing")
+    ap.add_argument("--restore", action="store_true", help="put the original EXE back")
+    args = ap.parse_args()
+    code = 0
+    try:
+        if not args.exe:
+            if not (sys.stdin and sys.stdin.isatty()):
+                ap.error("give the path of the game's EXE")
+            args.exe = input("Path of the game's EXE (you can drag it into this window): ").strip().strip('"')
+        run(args)
+    except PatchError as err:
+        print("\nNot patched: %s" % err)
+        code = 1
+    except PermissionError:
+        print("\nNot patched: Windows did not allow writing there. Close the game, then either run this from an "
+              "administrator Command Prompt or copy the game out of Program Files.")
+        code = 1
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
