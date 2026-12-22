@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zouna engine patcher (version 7) - Windows versions of the Asobo Studio / Black Sheep Studio games:
+Zouna engine patcher (version 9) - Windows versions of the Asobo Studio / Black Sheep Studio games:
 Ratatouille, WALL-E, (Disney-Pixar) Up, Garfield 2, CT Special Forces: Nemesis Strike,
 The Mummy: The Animated Series, Sitting Ducks, Championsheep Rally, The Ugly Duckling and Me, Noddy Taxi.
 
@@ -15,14 +15,18 @@ OPTIONS (pick one or several)
                   speed is measured for 3 seconds at start-up instead of 0.25, so the game speed no
                   longer differs by up to 7% from one launch to the next. Start-up takes 3 s longer.
               Ratatouille, Garfield 2: no byte fix exists (restart the game every day or so).
-    windowed  Run in a window (Ratatouille, Garfield 2, CT Special Forces, Mummy, Sitting Ducks), with the
-              right-click developer menu switched off. WALL-E and Up keep their own -W switch and only
-              lose the right-click menu; the Black Sheep games keep their startup script / Alt+Enter
-              and have no right-click menu anyway.
+    windowed  Run in a window (Ratatouille, Garfield 2, CT Special Forces, Mummy, Sitting Ducks), without the
+              right-click developer menu. Ratatouille, WALL-E, Up, Garfield 2 and CT Special Forces get
+              the gray, key-controlled developer menu instead. It stays hidden until you run
+              'EnablePopupMenu 1' (short: epm 1) from User.tsc; Up also needs 'EnableDebugViewport'.
+              WALL-E and Up keep their own -W switch for the window. The Black Sheep games are not
+              changed (startup script / Alt+Enter; they have neither menu).
+              Together with debug, the right-click menu stays instead (Up then has both menus).
     debug     Developer features:
               - the console window (all games; in the Asobo games its tab pages work again)
               - the right-click developer menu, also in full screen (Asobo games)
-              - WALL-E: the hidden button codes (still need 'EnableDebugTools' in User.tsc)
+              - WALL-E, Up: the hidden cheat button codes, if this EXE has them locked
+                (they still need 'EnableDebugTools' in User.tsc)
               - Black Sheep games: plain-text .tsc scripts load again (before the ciphered .csc)
     all       all three (the default)
 
@@ -38,7 +42,8 @@ COMMAND LINE
 
 ALREADY POSSIBLE WITHOUT A PATCH
     User.tsc (Asobo games, one command per line, next to the EXE): EnableDebugTools (button codes),
-    EnablePopupMenu 1 (gray menu), EnableDebugViewport (Up), EnableL2R2, DisableIngameConsole, DisplayFPS.
+    EnablePopupMenu 1 (gray menu; needs 'windowed' without 'debug', except in Up),
+    EnableDebugViewport (Up), EnableL2R2, DisableIngameConsole, DisplayFPS.
     WALL-E and Up: -W on the command line for a window. Black Sheep games: startup script or Alt+Enter.
 
 The original is kept next to the EXE as <name>.exe.original. Running the patcher again always starts
@@ -111,6 +116,9 @@ class Exe:
             if s["va"] <= rva < s["va"] + s["rsize"]:
                 return rva - s["va"] + s["raw"]
         raise PatchError("internal: address 0x%X is outside the file" % va)
+
+    def in_text(self, va):
+        return 0 <= va - self.base - self.text["va"] < self.text["rsize"]
 
     def va(self, off):
         for s in self.sections:
@@ -265,11 +273,19 @@ class Patcher:
             return
         if g in ("WALL-E", "Up"):
             self.note("windowed", "start the game with -W for a window" +
-                      ("" if "debug" in self.chosen else "; this option only switches off the right-click menu"))
+                      ("" if "debug" in self.chosen else "; this option only changes the developer menu"))
         else:
             self._window()
-        if "debug" not in self.chosen:        # debug wants the menu, and wins
-            self._rightclick(always=False)
+        if "debug" in self.chosen:            # debug wants the right-click menu, and wins
+            if g not in OLD_ASOBO + ("Up",):
+                self.note("windowed", "debug keeps the right-click menu; for the gray menu, choose "
+                                      "windowed without debug")
+        elif g in OLD_ASOBO:                  # these have no gray menu
+            self._rightclick_off()
+        else:
+            self._graymenu()
+            self.note("windowed", "to use the gray menu, put 'EnablePopupMenu 1'%s in User.tsc"
+                      % (" and 'EnableDebugViewport'" if g == "Up" else ""))
 
     def _window(self):
         e = self.exe
@@ -301,29 +317,68 @@ class Patcher:
         raise PatchError("could not find the code for 'windowed mode'. This EXE is a version the patcher "
                          "does not know, or it is already modified or copy-protected.")
 
-    # ---- the right-click developer menu (Asobo games) ----------------------------------------
-    # Its handler starts with "if (full screen) return". always=True: the jump goes nowhere, so the
-    # menu also opens in full screen. always=False: the jump is always taken, so it never opens.
-    # Up: right-click opens the Windows menu, otherwise the gray menu is updated; there
-    # always=False sends every frame to the gray-menu branch instead.
-    def _rightclick(self, always):
-        e = self.exe
+    # ---- the developer menus (Asobo games) ----------------------------------------------------
+    # The right-click handler starts with "if (full screen) return".
+    def _rightclick_code(self):
         if self.game == "Up":
-            m = find(e, "right-click menu", "83 E0 01 33 C9 0B C1 75 (??) A1 ?? ?? ?? ?? 38 48 1D (74) ??")[0]
-            if always:
-                self.write(m.start(1), b"\x00", "debug: right-click menu also in full screen")
-            else:
-                self.write(m.start(2), b"\xEB", "windowed: no right-click menu (the gray menu stays)")
+            # Groups: distance of the full-screen jump, the "right button not pressed" jump, its distance.
+            return find(self.exe, "right-click menu",
+                        "83 E0 01 33 C9 0B C1 75 (??) A1 ?? ?? ?? ?? 38 48 1D (74) (??)")[0]
+        return find(self.exe, "right-click menu",
+                    "F6 05 ?? ?? ?? ?? 01 57 8B F9 (75) (??) A1 ?? ?? ?? ?? 80 78 1D 00 74",   # Ratatouille, WALL-E
+                    "A8 01 57 8B F9 (75) (??) A1 ?? ?? ?? ?? 8A 48 1D 84 C9 74",              # Garfield 2, CTSF
+                    "F6 05 ?? ?? ?? ?? 01 (75) (??) 81 7C 24 04 05 02 00 00 75")[0]            # Mummy, Sitting Ducks
+
+    # debug: the full-screen jump goes to the next instruction, so the menu opens in full screen too.
+    def _rightclick_always(self):
+        m = self._rightclick_code()
+        self.write(m.start(1 if self.game == "Up" else 2), b"\x00", "debug: right-click menu also in full screen")
+
+    # Mummy, Sitting Ducks: the full-screen jump is always taken, so the menu never opens.
+    def _rightclick_off(self):
+        self.write(self._rightclick_code().start(1), b"\xEB", "windowed: no right-click menu")
+
+    # The console owns a PopupMenu_Z: the gray menu, drawn by the engine and driven by keys. Right
+    # after building it, the Windows console turns it into WinPopupMenu_Z (the right-click menu) by
+    # storing that class's function table. Storing PopupMenu_Z's own table there instead gives the
+    # gray menu and no right-click menu. It still does nothing until EnablePopupMenu is run.
+    def _graymenu(self):
+        e = self.exe
+        rc = self._rightclick_code()
+        if self.game == "Up":
+            # Up's right-click handler runs the gray menu itself, when the right button is up and the
+            # game is not in full screen. Send every frame there.
+            gray = rc.end(3) + rc.group(3)[0]
+            self.write(rc.start(1), bytes([gray - rc.end(1)]), "windowed: gray menu also in full screen")
+            self.write(rc.start(2), b"\xEB", "windowed: gray menu instead of the right-click menu")
             return
-        m = find(e, "right-click menu",
-                 "F6 05 ?? ?? ?? ?? 01 57 8B F9 (75) (??) A1 ?? ?? ?? ?? 80 78 1D 00 74",   # Ratatouille, WALL-E
-                 "A8 01 57 8B F9 (75) (??) A1 ?? ?? ?? ?? 8A 48 1D 84 C9 74",              # Garfield 2, CTSF
-                 "F6 05 ?? ?? ?? ?? 01 (75) (??) 81 7C 24 04 05 02 00 00 75")               # Mummy, Sitting Ducks
-        m = m[0]
-        if always:
-            self.write(m.start(2), b"\x00", "debug: right-click menu also in full screen")
-        else:
-            self.write(m.start(1), b"\xEB", "windowed: no right-click menu")
+        found = []
+        for m in find(e, "gray developer menu", "E8 (?? ?? ?? ??) C7 [06|07] (?? ?? ?? ??) 8B [CE|CF] EB 02",
+                      expect=range(1, 10)):
+            ctor = e.va(m.start()) + 5 + struct.unpack("<i", m.group(1))[0]
+            if not e.in_text(ctor):
+                continue
+            c = e.off(ctor)                                   # the constructor stores PopupMenu_Z's table
+            v = re.search(rb"\xC7[\x00-\x07](....)", bytes(e.d[c:c + 0x60]), re.S)
+            if not v:
+                continue
+            try:
+                win = [e._u32(e.off(u32(m.group(2))) + 4 * i) for i in range(5)]
+                gen = [e._u32(e.off(u32(v.group(1))) + 4 * i) for i in range(5)]
+            except PatchError:
+                continue
+            for k in range(3):                                # k: update, k+1: draw, k+2: the same in both
+                if not all(e.in_text(x) for x in (win[k], win[k + 1], gen[k], gen[k + 1])):
+                    continue
+                code = [bytes(e.d[e.off(x):e.off(x) + 0x18]) for x in (gen[k], gen[k + 1])]
+                if (win[k] != gen[k] and win[k + 2] == gen[k + 2]
+                        and all(b"\x00\x00\x10\x00" in x for x in code)      # both test the EnablePopupMenu bit
+                        and 0 <= rc.start() - e.off(win[k]) < 0x10):          # and this is the right-click handler
+                    found.append((m, v.group(1)))
+        if len(found) != 1:
+            raise PatchError("could not find the code for 'gray developer menu' (%d matches)." % len(found))
+        m, table = found[0]
+        self.write(m.start(2), table, "windowed: gray menu instead of the right-click menu")
 
     # ---- debug ------------------------------------------------------------------------------
     def debug(self):
@@ -332,20 +387,20 @@ class Patcher:
             self._scripts()
             self.note("debug", "the right-click menu was removed from these games (its handler is empty)")
             return
-        self._rightclick(always=True)
+        self._rightclick_always()
         if self.game in ("WALL-E", "Up"):
             self._codes()
 
     # WALL-E and Up: CheckDebugCode gives up when letter 0x16 of the PATCH_FLAGS string is a
     # lower-case c. (The other lock, GameMgr->DebugTools, is switched on by EnableDebugTools.)
     def _codes(self):
-        flags = list(re.finditer(rb"PATCH_FLAGS_p_D_b_[lL]_M_([cC])\0", self.exe.d))
+        flags = list(re.finditer(rb"PATCH_FLAGS_[pP]_[dD]_[bB]_[lL]_[mM]_([cC])\0", self.exe.d))
         if len(flags) != 1:
             raise PatchError("could not find the PATCH_FLAGS string.")
         if flags[0].group(1) == b"C":
-            self.note("debug", "the button codes are already unlocked in this EXE (capital C)")
+            self.note("debug", "the cheat button codes are already unlocked in this EXE (capital C)")
             return
-        self.write(flags[0].start(1), b"C", "debug: button codes (PATCH_FLAGS letter c -> C)")
+        self.write(flags[0].start(1), b"C", "debug: cheat button codes unlocked (PATCH_FLAGS letter c -> C)")
 
     # Asobo games: the console is a dialog (resource 109) created at startup but never shown.
     # The "visible" style makes Windows show it when it is created. Right after creating it, the
