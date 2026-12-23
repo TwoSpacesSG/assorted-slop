@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zouna engine patcher (version 10) - Windows versions of these games:
+Zouna engine patcher - Windows versions of these games:
   Asobo Studio:       Ratatouille, WALL-E, (Disney-Pixar) Up, Garfield 2, CT Special Forces: Nemesis Strike,
                       The Mummy: The Animated Series, Sitting Ducks
   Black Sheep Studio: Championsheep Rally, The Ugly Duckling and Me, Noddy Taxi
@@ -28,7 +28,14 @@ OPTIONS (pick one or several)
               - WALL-E, Up: the hidden cheat button codes, if this EXE has them locked
                 (they still need 'EnableDebugTools' in User.tsc)
               - Black Sheep games: plain-text .tsc scripts load too (before the ciphered .csc)
-    all       all three (the default)
+    uncap     Remove the inconsistent 64 FPS cap (Ratatouille, WALL-E, Up, Garfield 2, CT Special Forces; the
+              other games never had it). The games wait "1 ms" in every frame, which Windows stretches to
+              15.6 ms (64 FPS) unless something in the game's process asked for a finer timer. Playing a
+              video does that, sometimes for the rest of the session, so the cap comes and goes. Without the
+              wait there is never a cap: use a frame rate limiter (graphics driver or RivaTuner). Above
+              500 FPS (Garfield 2) or 600 FPS (the others) the game itself runs too fast, physics can go
+              wrong earlier than that, and the speed-up after many hours of playing starts sooner.
+    all       all four (the default: the same as just pressing Enter)
 
 EASY WAY (Windows)
     Drag the game's EXE onto this file. It asks which options you want (Enter = all).
@@ -58,7 +65,7 @@ import struct
 import sys
 
 BACKUP_SUFFIX = ".original"
-OPTIONS = ["speedfix", "windowed", "debug"]
+OPTIONS = ["speedfix", "windowed", "debug", "uncap"]
 
 OLD_ASOBO = ("The Mummy: The Animated Series", "Sitting Ducks")
 BLACK_SHEEP = ("Championsheep Rally", "The Ugly Duckling and Me", "Noddy Taxi")
@@ -162,15 +169,6 @@ class Exe:
             pos = self.d.find(packed, pos + 1, s["raw"] + s["rsize"])
         raise PatchError("could not find the constant %s for '%s'." % (value, what))
 
-    def fix_checksum(self):
-        pos = self.opt + 64
-        struct.pack_into("<I", self.d, pos, 0)
-        padded = bytes(self.d) + b"\0" * (-len(self.d) % 4)
-        total = sum(struct.unpack("<%dI" % (len(padded) // 4), padded))
-        while total >> 16:
-            total = (total & 0xFFFF) + (total >> 16)
-        struct.pack_into("<I", self.d, pos, (total + len(self.d)) & 0xFFFFFFFF)
-
 
 def pattern(text):
     """'8B ?? (?? ??) [6A 00|50]' -> regex. ?? is any byte, brackets capture, [a|b] is either."""
@@ -256,9 +254,9 @@ class Patcher:
                                   "restart the game" % g)
 
     # ---- windowed ---------------------------------------------------------------------------
-    # The Direct3D setup ORs "full screen" into the options and sets params.Windowed = FALSE.
-    # Instead, the instruction that wrote the options stores a register that holds 1 into
-    # params.Windowed, and the later Windowed = FALSE store becomes NOPs.
+    # The Direct3D setup ORs 1 ("full screen") into the option flags and sets params.Windowed = FALSE.
+    # One byte each: the OR gets a register that adds nothing, and the store gets one that holds 1.
+    # Both are needed: with the flag still set, the game hides the mouse pointer and misplaces the mouse.
     def windowed(self):
         g = self.game
         if g in BLACK_SHEEP:
@@ -281,31 +279,28 @@ class Patcher:
                       % (" and 'EnableDebugViewport'" if g == "Up" else ""))
 
     def _window(self):
-        e = self.exe
         c7 = "C7 [85|87] ?? ?? 00 00 00 00 00 80 "
         variants = [
-            # Ratatouille US/UK: eax = 1
-            ("eax", c7 + "(09 05 ?? ?? ?? ??) 8B 95 ?? ?? 00 00 8B 85 ?? ?? 00 00 52 8B 54 24 ?? 52 "
-                         "(89 8D ?? ?? 00 00) 89 0E"),
-            # Ratatouille RU: eax = 1
-            ("eax", c7 + "8B 35 ?? ?? ?? ?? 83 C4 04 0B F0 (89 35 ?? ?? ?? ??) 8B 85 ?? ?? 00 00 "
-                         "8D B5 ?? ?? 00 00 56 57 52 8B 95 ?? ?? 00 00 52 8B 54 24 ?? 52 53 (89 8D ?? ?? 00 00) 89 0E"),
-            # Garfield 2: edx = 1
-            ("edx", c7 + "8B 35 ?? ?? ?? ?? 83 C4 04 0B F2 (89 35 ?? ?? ?? ??) 8D B5 ?? ?? 00 00 56 50 "
-                         "8B 85 ?? ?? 00 00 53 50 8B 44 24 ?? 50 (89 8D ?? ?? 00 00)"),
-            # Sitting Ducks, The Mummy, CT Special Forces (older Direct3D 9 setup): eax = 1
-            ("eax", c7 + "8B 0D ?? ?? ?? ?? 83 C4 ?? 0B C8 [89 5C 24 14|C7 44 24 1C 47 00 00 00|] "
-                         "(89 0D ?? ?? ?? ??) ([89 9F|89 BD|89 9D] ?? ?? 00 00)"),
+            # Ratatouille US/UK: or [flags], eax -> ecx (0); Windowed = edx (the device type, 1 = hardware)
+            (0x0D, 0x10, c7 + "09 (05) ?? ?? ?? ?? 8B 95 ?? ?? 00 00 8B 85 ?? ?? 00 00 52 8B 54 24 ?? 52 "
+                              "89 (8D) ?? ?? 00 00 89 0E"),
+            # Ratatouille RU: or esi, eax -> esi; Windowed = edx (the device type, 1 = hardware)
+            (0xF6, 0x10, c7 + "8B 35 ?? ?? ?? ?? 83 C4 04 0B (F0) 89 35 ?? ?? ?? ?? 8B 85 ?? ?? 00 00 "
+                              "8D B5 ?? ?? 00 00 56 57 52 8B 95 ?? ?? 00 00 52 8B 54 24 ?? 52 53 "
+                              "89 (8D) ?? ?? 00 00 89 0E"),
+            # Garfield 2: or esi, edx -> esi; Windowed = edx (1)
+            (0xF6, 0x10, c7 + "8B 35 ?? ?? ?? ?? 83 C4 04 0B (F2) 89 35 ?? ?? ?? ?? 8D B5 ?? ?? 00 00 56 50 "
+                              "8B 85 ?? ?? 00 00 53 50 8B 44 24 ?? 50 89 (8D) ?? ?? 00 00"),
+            # Sitting Ducks, The Mummy, CT Special Forces: or ecx, eax -> ecx; Windowed = eax (1)
+            (0xC9, 0x00, c7 + "8B 0D ?? ?? ?? ?? 83 C4 ?? 0B (C8) [89 5C 24 14|C7 44 24 1C 47 00 00 00|] "
+                              "89 0D ?? ?? ?? ?? 89 (9F|BD|9D) ?? ?? 00 00"),
         ]
-        for reg, text in variants:
-            hits = find(e, "windowed mode", text, expect=(0, 1))
+        for no_flag, reg, text in variants:
+            hits = find(self.exe, "windowed mode", text, expect=(0, 1))
             if hits:
                 m = hits[0]
-                win = bytes(e.d[m.start(2):m.end(2)])          # 89 <modrm> <disp32>
-                modrm = (win[1] & 0xC7) | {"eax": 0x00, "edx": 0x10}[reg]
-                self.write(m.start(1), bytes([0x89, modrm]) + win[2:],
-                           "windowed: Direct3D Windowed = TRUE, no full screen option")
-                self.write(m.start(2), b"\x90" * 6, "windowed: drop the original Windowed = FALSE")
+                self.write(m.start(1), bytes([no_flag]), "windowed: don't set the full screen option")
+                self.write(m.start(2), bytes([m.group(2)[0] & 0xC7 | reg]), "windowed: Direct3D Windowed = TRUE")
                 return
         raise PatchError("could not find the code for 'windowed mode'. This EXE is a version the patcher "
                          "does not know, or it is already modified or copy-protected.")
@@ -314,9 +309,9 @@ class Patcher:
     # The right-click handler starts with "if (full screen) return".
     def _rightclick_code(self):
         if self.game == "Up":
-            # Groups: distance of the full-screen jump, the "right button not pressed" jump, its distance.
+            # Groups: distance of the full-screen jump, the "right button not pressed" jump.
             return find(self.exe, "right-click menu",
-                        "83 E0 01 33 C9 0B C1 75 (??) A1 ?? ?? ?? ?? 38 48 1D (74) (??)")[0]
+                        "83 E0 01 33 C9 0B C1 75 (??) A1 ?? ?? ?? ?? 38 48 1D (74) ??")[0]
         return find(self.exe, "right-click menu",
                     "F6 05 ?? ?? ?? ?? 01 57 8B F9 (75) (??) A1 ?? ?? ?? ?? 80 78 1D 00 74",   # Ratatouille, WALL-E
                     "A8 01 57 8B F9 (75) (??) A1 ?? ?? ?? ?? 8A 48 1D 84 C9 74",              # Garfield 2, CTSF
@@ -339,10 +334,8 @@ class Patcher:
         e = self.exe
         rc = self._rightclick_code()
         if self.game == "Up":
-            # Up's right-click handler runs the gray menu itself, when the right button is up and the
-            # game is not in full screen. Send every frame there.
-            gray = rc.end(3) + rc.group(3)[0]
-            self.write(rc.start(1), bytes([gray - rc.end(1)]), "windowed: gray menu also in full screen")
+            # In a window, Up's right-click handler runs the gray menu itself whenever the right button
+            # is up. Make it do that when the button is pressed too.
             self.write(rc.start(2), b"\xEB", "windowed: gray menu instead of the right-click menu")
             return
         found = []
@@ -381,7 +374,10 @@ class Patcher:
             self.note("debug", "there is no right-click developer menu to switch on (Black Sheep Studio's own "
                                "branch of the engine doesn't open one)")
             return
-        self._rightclick_always()
+        # In full screen the right-click menu is blocked. Not needed if 'windowed' forces a window;
+        # WALL-E and Up still start in full screen unless they get -W.
+        if "windowed" not in self.chosen or self.game in ("WALL-E", "Up"):
+            self._rightclick_always()
         if self.game in ("WALL-E", "Up"):
             self._codes()
 
@@ -453,6 +449,25 @@ class Patcher:
         if value & bit:
             self.write(x.start(2), struct.pack("<I", value & ~bit), why)
 
+    # ---- uncap --------------------------------------------------------------------------------
+    # The message loop starts with Sleep(1) in every frame. That lasts one Windows timer step: 15.6 ms
+    # (64 FPS), or 1 ms while something in the process has asked for it with timeBeginPeriod(1), as the
+    # Bink video DLL and DirectShow do. Sleep(0) only gives way to other threads that are ready to run.
+    # In the background the loop still does its own Sleep(100) (the 6A 64 part; both must call the same
+    # function), so an inactive game doesn't take a whole CPU core.
+    def uncap(self):
+        if self.game in OLD_ASOBO + BLACK_SHEEP:
+            self.note("uncap", "nothing to change - %s has no 64 FPS cap" % self.game)
+            return
+        m = find(self.exe, "frame wait",
+                 "83 EC 1C 53 55 56 57 6A (01) FF 15 (?? ?? ?? ??)",                       # Ratatouille, WALL-E, Up
+                 "90 90 90 90 90 90 6A (01) FF 15 (?? ?? ?? ??) E9 43 FF FF FF")[0]        # Garfield 2, CTSF
+        find(self.exe, "frame wait", "74 08 6A 64 FF 15 " + m.group(2).hex(" ").upper(),
+             start=m.start() - 0x80, end=m.end() + 0xC0)
+        self.write(m.start(1), b"\x00", "uncap: no 64 FPS cap (Sleep(1) -> Sleep(0) in every frame)")
+        self.note("uncap", "the frame rate has no cap now; use a frame rate limiter and stay well below %d FPS"
+                  % (500 if self.game == "Garfield 2" else 600))
+
 
 def identify(data):
     for text, game in SIGNS:
@@ -470,8 +485,6 @@ def patch(data, options, game=None):
     for name in OPTIONS:
         if name in options:
             getattr(p, name)()
-    if p.log:
-        exe.fix_checksum()
     return bytes(exe.d), p.log, p.notes
 
 
@@ -496,7 +509,7 @@ def write_safely(path, data):
 
 def parse_options(text):
     chosen = []
-    for x in re.split(r"[,\s]+", text.strip().lower()) if text.strip() else ["all"]:
+    for x in re.split(r"[,\s]+", (text.strip() or "all").lower()):
         if x not in ["all"] + OPTIONS:
             raise PatchError("unknown option: %s. Choose from: %s, all" % (x, ", ".join(OPTIONS)))
         for y in (OPTIONS if x == "all" else [x]):
@@ -569,10 +582,10 @@ def run(args):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Patch Zouna engine games (Windows): speedfix, windowed, debug.")
+    ap = argparse.ArgumentParser(description="Patch Zouna engine games (Windows).")
     ap.add_argument("exe", nargs="?", help="the game's EXE")
     ap.add_argument("-f", "--options", "--features", dest="options",
-                    help="comma separated: speedfix, windowed, debug, or all (asked if left out)")
+                    help="comma separated: speedfix, windowed, debug, uncap, or all (asked if left out)")
     ap.add_argument("-o", "--output", help="write the patched EXE here instead of replacing it")
     ap.add_argument("--check", action="store_true", help="show what would change, write nothing")
     ap.add_argument("--restore", action="store_true", help="put the original EXE back")
