@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """
-Zouna engine patcher (version 9) - Windows versions of the Asobo Studio / Black Sheep Studio games:
-Ratatouille, WALL-E, (Disney-Pixar) Up, Garfield 2, CT Special Forces: Nemesis Strike,
-The Mummy: The Animated Series, Sitting Ducks, Championsheep Rally, The Ugly Duckling and Me, Noddy Taxi.
+Zouna engine patcher (version 10) - Windows versions of these games:
+  Asobo Studio:       Ratatouille, WALL-E, (Disney-Pixar) Up, Garfield 2, CT Special Forces: Nemesis Strike,
+                      The Mummy: The Animated Series, Sitting Ducks
+  Black Sheep Studio: Championsheep Rally, The Ugly Duckling and Me, Noddy Taxi
+                      (their own branch of the engine, so some features differ or don't exist there)
 
 It only changes bytes that are already in the EXE: it adds no code of its own and leaves no mark.
 
 OPTIONS (pick one or several)
     speedfix  Steadier game speed.
-              WALL-E, Up: the game clock keeps its full precision, so the game no longer speeds up
-                  after running for a long time (Direct3D is told to leave the FPU precision alone).
               CT Special Forces: the game clock starts with the game instead of with Windows.
-              The Mummy, Sitting Ducks, Championsheep Rally, Ugly Duckling, Noddy Taxi: the CPU
-                  speed is measured for 3 seconds at start-up instead of 0.25, so the game speed no
-                  longer differs by up to 7% from one launch to the next. Start-up takes 3 s longer.
-              Ratatouille, Garfield 2: no byte fix exists (restart the game every day or so).
+              The Mummy, Sitting Ducks and the Black Sheep games: the CPU speed is measured for
+                  3 seconds at start-up instead of 0.25, so the game speed no longer differs by up
+                  to 7% from one launch to the next. Start-up takes almost 3 s longer.
+              Ratatouille, WALL-E, Up, Garfield 2: not changed.
     windowed  Run in a window (Ratatouille, Garfield 2, CT Special Forces, Mummy, Sitting Ducks), without the
               right-click developer menu. Ratatouille, WALL-E, Up, Garfield 2 and CT Special Forces get
               the gray, key-controlled developer menu instead. It stays hidden until you run
@@ -23,11 +23,11 @@ OPTIONS (pick one or several)
               changed (startup script / Alt+Enter; they have neither menu).
               Together with debug, the right-click menu stays instead (Up then has both menus).
     debug     Developer features:
-              - the console window (all games; in the Asobo games its tab pages work again)
+              - the console window (all games), in the Asobo games with working tab pages
               - the right-click developer menu, also in full screen (Asobo games)
               - WALL-E, Up: the hidden cheat button codes, if this EXE has them locked
                 (they still need 'EnableDebugTools' in User.tsc)
-              - Black Sheep games: plain-text .tsc scripts load again (before the ciphered .csc)
+              - Black Sheep games: plain-text .tsc scripts load too (before the ciphered .csc)
     all       all three (the default)
 
 EASY WAY (Windows)
@@ -35,7 +35,7 @@ EASY WAY (Windows)
 
 COMMAND LINE
     python zouna_debug_patcher.py "C:\\Games\\WALL-E\\WALL-E.exe"                     ask, then patch
-    python zouna_debug_patcher.py "...\\WALL-E.exe" -f speedfix,debug                 only these options
+    python zouna_debug_patcher.py "...\\WALL-E.exe" -f windowed,debug                 only these options
     python zouna_debug_patcher.py "...\\WALL-E.exe" -f all --check                    show the changes, write nothing
     python zouna_debug_patcher.py "...\\WALL-E.exe" --restore                         undo
     python zouna_debug_patcher.py "...\\WALL-E.exe" -f debug -o patched.exe           write a separate file
@@ -221,13 +221,7 @@ class Patcher:
     # ---- speedfix ---------------------------------------------------------------------------
     def speedfix(self):
         g = self.game
-        if g in ("WALL-E", "Up"):
-            # The game clock is a double, but the Direct3D device is created without
-            # D3DCREATE_FPU_PRESERVE (2), so Direct3D drops the FPU to 24-bit precision and the
-            # clock gets coarse after hours of running. "or ecx, 4" -> "or ecx, 6".
-            m = find(self.exe, "Direct3D device flags", "83 C9 (04) 56 51 89 4C 24 ??")[0]
-            self.write(m.start(1), b"\x06", "speedfix: Direct3D keeps the FPU precision (FPU_PRESERVE)")
-        elif g == "CT Special Forces: Nemesis Strike":
+        if g == "CT Special Forces: Nemesis Strike":
             # The game clock uses timer mode 4 (time since Windows started); mode 5 is the same
             # counter measured from the game's start-up.
             m = find(self.exe, "game clock", "6A (04) E8 ?? ?? ?? ?? 59 C3 90 90 90 90 90 90 90 E9 EB FF FF FF")[0]
@@ -258,8 +252,8 @@ class Patcher:
             self.write(m.start(1), struct.pack("<I", 3000), "speedfix: measure the CPU speed for 3000 ms")
             self.write(four.start(1), struct.pack("<I", third), "speedfix: ... and multiply by 1/3 instead of 4")
         else:
-            self.note("speedfix", "no byte fix for %s (its clock is a 32-bit number); restart the game "
-                                  "every day or so" % g)
+            self.note("speedfix", "nothing to change in %s; if it runs too fast after many hours, "
+                                  "restart the game" % g)
 
     # ---- windowed ---------------------------------------------------------------------------
     # The Direct3D setup ORs "full screen" into the options and sets params.Windowed = FALSE.
@@ -268,8 +262,7 @@ class Patcher:
     def windowed(self):
         g = self.game
         if g in BLACK_SHEEP:
-            self.note("windowed", "not patched - use the startup script or Alt+Enter (these games have no "
-                                  "right-click menu)")
+            self.note("windowed", "not changed - use the startup script or Alt+Enter")
             return
         if g in ("WALL-E", "Up"):
             self.note("windowed", "start the game with -W for a window" +
@@ -385,7 +378,8 @@ class Patcher:
         self._console()
         if self.game in BLACK_SHEEP:
             self._scripts()
-            self.note("debug", "the right-click menu was removed from these games (its handler is empty)")
+            self.note("debug", "there is no right-click developer menu to switch on (Black Sheep Studio's own "
+                               "branch of the engine doesn't open one)")
             return
         self._rightclick_always()
         if self.game in ("WALL-E", "Up"):
@@ -408,7 +402,7 @@ class Patcher:
     # console text to the Message page; the set-flag function masks 0x40 off ("and eax, 0xFFFFFFBF"),
     # so the mask becomes 0xFFFFFFFF. The Mummy and Sitting Ducks do the same with flag 0x01.
     # Black Sheep games: GameFlag bit 0x80000 (set in the start value) stops the console window
-    # being created at all and silences console printing. Clearing it there brings both back.
+    # being created at all and silences console printing. Clearing it there switches both on.
     def _console(self):
         if self.game in BLACK_SHEEP:
             self._gameflag_clear(0x80000, "console", "debug: console window (GameFlag start value without 0x80000)",
