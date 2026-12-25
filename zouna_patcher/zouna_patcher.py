@@ -9,12 +9,18 @@ Zouna engine patcher - Windows versions of these games:
 It only changes bytes that are already in the EXE: it adds no code of its own and leaves no mark.
 
 OPTIONS (pick one or several)
-    speedfix  Steadier game speed.
-              CT Special Forces: the game clock starts with the game instead of with Windows.
-              The Mummy, Sitting Ducks and the Black Sheep games: the CPU speed is measured for
-                  3 seconds at start-up instead of 0.25, so the game speed no longer differs by up
-                  to 7% from one launch to the next. Start-up takes almost 3 s longer.
-              Ratatouille, WALL-E, Up, Garfield 2: not changed.
+    timingfix Steady game speed and no inconsistent frame rate cap:
+              - No 64 FPS cap (Ratatouille, WALL-E, Up, Garfield 2, CT Special Forces; the others never had
+                it). The games wait "1 ms" in every frame, which Windows stretches to 15.6 ms (64 FPS)
+                unless something in the game's process asked for a finer timer. Playing a video does that,
+                so the cap comes and goes. Without the wait there is never a cap: use a frame rate
+                limiter (graphics driver or RivaTuner), because physics can go wrong at high rates.
+              - No speed-up at high frame rates or after many hours of playing (all Asobo games).
+                Above 500 or 600 FPS, or when the game's clock has become coarse, a very short frame
+                counted as too much time. It still helps to restart the game every few days.
+              - The same speed at every launch (Mummy, Sitting Ducks, Black Sheep games): the CPU speed
+                is measured for 3 seconds at start-up instead of 0.25. Start-up takes almost 3 s longer.
+              - CT Special Forces: the game clock starts with the game instead of with Windows.
     windowed  Run in a window (Ratatouille, Garfield 2, CT Special Forces, Mummy, Sitting Ducks), without the
               right-click developer menu. Ratatouille, WALL-E, Up, Garfield 2 and CT Special Forces get
               the gray, key-controlled developer menu instead. It stays hidden until you run
@@ -28,14 +34,7 @@ OPTIONS (pick one or several)
               - WALL-E, Up: the hidden cheat button codes, if this EXE has them locked
                 (they still need 'EnableDebugTools' in User.tsc)
               - Black Sheep games: plain-text .tsc scripts load too (before the ciphered .csc)
-    uncap     Remove the inconsistent 64 FPS cap (Ratatouille, WALL-E, Up, Garfield 2, CT Special Forces; the
-              other games never had it). The games wait "1 ms" in every frame, which Windows stretches to
-              15.6 ms (64 FPS) unless something in the game's process asked for a finer timer. Playing a
-              video does that, sometimes for the rest of the session, so the cap comes and goes. Without the
-              wait there is never a cap: use a frame rate limiter (graphics driver or RivaTuner). Above
-              500 FPS (Garfield 2) or 600 FPS (the others) the game itself runs too fast, physics can go
-              wrong earlier than that, and the speed-up after many hours of playing starts sooner.
-    all       all four (the default: the same as just pressing Enter)
+    all       all three (the default: the same as just pressing Enter)
 
 EASY WAY (Windows)
     Drag the game's EXE onto this file. It asks which options you want (Enter = all).
@@ -65,7 +64,7 @@ import struct
 import sys
 
 BACKUP_SUFFIX = ".original"
-OPTIONS = ["speedfix", "windowed", "debug", "uncap"]
+OPTIONS = ["timingfix", "windowed", "debug"]
 
 OLD_ASOBO = ("The Mummy: The Animated Series", "Sitting Ducks")
 BLACK_SHEEP = ("Championsheep Rally", "The Ugly Duckling and Me", "Noddy Taxi")
@@ -156,6 +155,15 @@ class Exe:
         data_rva, size = struct.unpack_from("<II", self.d, root + t)
         return self.off(self.base + data_rva), size
 
+    def number(self, fmt, va):
+        return struct.unpack_from(fmt, self.d, self.off(va))[0]
+
+    def is_number(self, fmt, va, value):
+        try:
+            return abs(self.number(fmt, va) - value) < 1e-7
+        except (PatchError, struct.error):
+            return False
+
     def constant(self, fmt, value, what):
         """Address of a read-only constant (e.g. the double 3.0) that the game's own code already uses."""
         s, size = self.rdata, struct.calcsize(fmt)
@@ -216,42 +224,94 @@ class Patcher:
     def note(self, option, text):
         self.notes.append("%s: %s" % (option, text))
 
-    # ---- speedfix ---------------------------------------------------------------------------
-    def speedfix(self):
-        g = self.game
-        if g == "CT Special Forces: Nemesis Strike":
+    # ---- timingfix --------------------------------------------------------------------------
+    def timingfix(self):
+        if self.game in OLD_ASOBO + BLACK_SHEEP:
+            self._cpu_speed()
+        else:
+            self._no_frame_wait()
+        if self.game == "CT Special Forces: Nemesis Strike":
             # The game clock uses timer mode 4 (time since Windows started); mode 5 is the same
             # counter measured from the game's start-up.
             m = find(self.exe, "game clock", "6A (04) E8 ?? ?? ?? ?? 59 C3 90 90 90 90 90 90 90 E9 EB FF FF FF")[0]
-            self.write(m.start(1), b"\x05", "speedfix: game clock counts from game start (timer mode 5)")
-        elif g in OLD_ASOBO:
-            # Start-up measures the CPU speed: wait until GetTickCount has gone up by 250, then
-            # seconds per cycle = 0.25 / cycles. Wait 3000 instead and divide 3.0 (a constant the
-            # game already has) instead of 0.25.
+            self.write(m.start(1), b"\x05", "timingfix: game clock counts from game start (timer mode 5)")
+        if self.game not in BLACK_SHEEP:      # these take the time from exact 64-bit cycle counts
+            self._short_frames()
+
+    # Mummy, Sitting Ducks, Black Sheep games: start-up waits until GetTickCount has gone up by 250 and
+    # counts the CPU cycles. The tick count moves in steps of 15.6 ms, so that is up to 7% off. Wait 3000.
+    def _cpu_speed(self):
+        if self.game in OLD_ASOBO:
+            # seconds per cycle = 0.25 / cycles: divide 3.0 instead
             m = find(self.exe, "CPU speed measurement",
                      "81 C6 (FA 00 00 00) FF D7 3B C6 72 FA 8D 44 24 ?? 50 E8 ?? ?? ?? ?? DF 6C 24 ?? 83 C4 04 "
                      "DC 3D (?? ?? ?? ??)")[0]
-            three = self.exe.constant("<d", 3.0, "CPU speed measurement")
-            self.write(m.start(1), struct.pack("<I", 3000), "speedfix: measure the CPU speed for 3000 ms")
-            self.write(m.start(2), struct.pack("<I", three), "speedfix: ... and divide 3.0 s by the cycles")
-        elif g in BLACK_SHEEP:
-            # Same measurement, but cycles per second = cycles (in units of 65536) * 65536 * 4.0.
-            # Wait 3000 and multiply by 1/3 instead of 4.0.
+            factor, new = m.start(2), self.exe.constant("<d", 3.0, "CPU speed measurement")
+            why = "timingfix: ... and divide 3.0 s by the cycles"
+        else:
+            # cycles per second = cycles (in units of 65536) * 65536 * 4.0: multiply by 1/3 instead of 4.0
             m = find(self.exe, "CPU speed measurement", "81 C6 (FA 00 00 00) FF D7 3B C6 72 FA 0F 31")[0]
-            four = None
-            for x in pattern("D8 0D (?? ?? ?? ??)").finditer(self.exe.d, m.end(), m.end() + 0x60):
-                addr = u32(x.group(1))
-                if struct.unpack("<f", struct.pack("<I", self.exe._u32(self.exe.off(addr))))[0] == 4.0:
-                    four = x
-                    break
+            four = [x for x in pattern("D8 0D (?? ?? ?? ??)").finditer(self.exe.d, m.end(), m.end() + 0x60)
+                    if self.exe.number("<f", u32(x.group(1))) == 4.0]
             if not four:
                 raise PatchError("could not find the code for 'CPU speed measurement'.")
-            third = self.exe.constant("<f", 1 / 3, "CPU speed measurement")
-            self.write(m.start(1), struct.pack("<I", 3000), "speedfix: measure the CPU speed for 3000 ms")
-            self.write(four.start(1), struct.pack("<I", third), "speedfix: ... and multiply by 1/3 instead of 4")
-        else:
-            self.note("speedfix", "nothing to change in %s; if it runs too fast after many hours, "
-                                  "restart the game" % g)
+            factor, new = four[0].start(1), self.exe.constant("<f", 1 / 3, "CPU speed measurement")
+            why = "timingfix: ... and multiply by 1/3 instead of 4"
+        self.write(m.start(1), struct.pack("<I", 3000), "timingfix: measure the CPU speed for 3000 ms")
+        self.write(factor, struct.pack("<I", new), why)
+
+    # The message loop starts with Sleep(1) in every frame. That lasts one Windows timer step: 15.6 ms
+    # (64 FPS), or 1 ms while something in the process has asked for it with timeBeginPeriod(1), as the
+    # Bink video DLL and DirectShow do. Sleep(0) only gives way to other threads that are ready to run.
+    # In the background the loop still does its own Sleep(100) (the 6A 64 part; both must call the same
+    # function), so an inactive game doesn't take a whole CPU core.
+    def _no_frame_wait(self):
+        m = find(self.exe, "frame wait",
+                 "83 EC 1C 53 55 56 57 6A (01) FF 15 (?? ?? ?? ??)",                       # Ratatouille, WALL-E, Up
+                 "90 90 90 90 90 90 6A (01) FF 15 (?? ?? ?? ??) E9 43 FF FF FF")[0]        # Garfield 2, CTSF
+        find(self.exe, "frame wait", "74 08 6A 64 FF 15 " + m.group(2).hex(" ").upper(),
+             start=m.start() - 0x80, end=m.end() + 0xC0)
+        self.write(m.start(1), b"\x00", "timingfix: no 64 FPS cap (Sleep(1) -> Sleep(0) in every frame)")
+        self.note("timingfix", "the frame rate has no cap now; use a frame rate limiter")
+
+    # A frame shorter than 1/600 s (1/500 s in PAL mode) counts as 1/600 s; in Sitting Ducks only a frame
+    # of 0 s is replaced, by 1/60 s. So the game runs too fast above that frame rate, and also once its
+    # clock (24 bits of precision) has become so coarse that many frames seem to take 0 s. The limit
+    # becomes 0.0001 s, a constant every one of these games already has. Longer frames are not affected.
+    def _short_frames(self):
+        e, g, what = self.exe, self.game, "shortest frame"
+        if g == "Sitting Ducks":
+            m = find(e, what, "D8 15 ?? ?? ?? ?? DF E0 F6 C4 41 74 08 DD D8 D9 05 (?? ?? ?? ??) "
+                              "8B 44 24 04 89 86 B0 03 00 00 5E 59 C3")[0]
+            self._shortest([(m.start(1), "<f")], "1/60 s for a frame of 0 s")
+            return
+        flags = re.search(rb"PATCH_FLAGS_([pP])_", e.d)       # Ratatouille, WALL-E, Up: P = PAL mode
+        pal = flags.group(1) == b"P" if flags else g in ("Garfield 2", "The Mummy: The Animated Series")
+        if flags and pal:
+            self.note("timingfix", "this is a PAL version, which the patcher doesn't know: the speed-up at "
+                                   "high frame rates stays")
+            return
+        limit = 1 / 500 if pal else 1 / 600
+        places = []
+        if g in ("WALL-E", "Up"):             # the same check twice: in the main loop and in a function
+            for m in find(e, what, "D9 05 (?? ?? ?? ??) EB [BE|C0|EA]", expect=range(2, 100)):
+                if e.is_number("<f", u32(m.group(1)), limit):
+                    places.append((m.start(1), "<f"))
+        else:                                 # compare with the limit, then load it
+            for m in find(e, what, "D8 1D (?? ?? ?? ??) DF E0 F6 C4 41 [74|7A] ?? D9 05 (?? ?? ?? ??)",
+                          "DC 15 (?? ?? ?? ??) DF E0 F6 C4 41 7A 14 DD D8 D9 05 (?? ?? ?? ??)", expect=range(1, 100)):
+                first = "<d" if m.group(0)[0] == 0xDC else "<f"
+                if e.is_number(first, u32(m.group(1)), limit) and e.is_number("<f", u32(m.group(2)), limit):
+                    places += [(m.start(1), first), (m.start(2), "<f")]
+        if len(places) != 2:
+            raise PatchError("could not find the code for '%s' (%d matches)." % (what, len(places)))
+        self._shortest(places, "1/%d s" % round(1 / limit))
+
+    def _shortest(self, places, old):
+        tiny = struct.unpack("<f", struct.pack("<f", 0.0001))[0]      # the games' doubles are rounded like this
+        for off, fmt in places:
+            self.write(off, struct.pack("<I", self.exe.constant(fmt, tiny, "shortest frame")),
+                       "timingfix: shortest frame 0.0001 s instead of " + old)
 
     # ---- windowed ---------------------------------------------------------------------------
     # The Direct3D setup ORs 1 ("full screen") into the option flags and sets params.Windowed = FALSE.
@@ -449,25 +509,6 @@ class Patcher:
         if value & bit:
             self.write(x.start(2), struct.pack("<I", value & ~bit), why)
 
-    # ---- uncap --------------------------------------------------------------------------------
-    # The message loop starts with Sleep(1) in every frame. That lasts one Windows timer step: 15.6 ms
-    # (64 FPS), or 1 ms while something in the process has asked for it with timeBeginPeriod(1), as the
-    # Bink video DLL and DirectShow do. Sleep(0) only gives way to other threads that are ready to run.
-    # In the background the loop still does its own Sleep(100) (the 6A 64 part; both must call the same
-    # function), so an inactive game doesn't take a whole CPU core.
-    def uncap(self):
-        if self.game in OLD_ASOBO + BLACK_SHEEP:
-            self.note("uncap", "nothing to change - %s has no 64 FPS cap" % self.game)
-            return
-        m = find(self.exe, "frame wait",
-                 "83 EC 1C 53 55 56 57 6A (01) FF 15 (?? ?? ?? ??)",                       # Ratatouille, WALL-E, Up
-                 "90 90 90 90 90 90 6A (01) FF 15 (?? ?? ?? ??) E9 43 FF FF FF")[0]        # Garfield 2, CTSF
-        find(self.exe, "frame wait", "74 08 6A 64 FF 15 " + m.group(2).hex(" ").upper(),
-             start=m.start() - 0x80, end=m.end() + 0xC0)
-        self.write(m.start(1), b"\x00", "uncap: no 64 FPS cap (Sleep(1) -> Sleep(0) in every frame)")
-        self.note("uncap", "the frame rate has no cap now; use a frame rate limiter and stay well below %d FPS"
-                  % (500 if self.game == "Garfield 2" else 600))
-
 
 def identify(data):
     for text, game in SIGNS:
@@ -585,7 +626,7 @@ def main():
     ap = argparse.ArgumentParser(description="Patch Zouna engine games (Windows).")
     ap.add_argument("exe", nargs="?", help="the game's EXE")
     ap.add_argument("-f", "--options", "--features", dest="options",
-                    help="comma separated: speedfix, windowed, debug, uncap, or all (asked if left out)")
+                    help="comma separated: timingfix, windowed, debug, or all (asked if left out)")
     ap.add_argument("-o", "--output", help="write the patched EXE here instead of replacing it")
     ap.add_argument("--check", action="store_true", help="show what would change, write nothing")
     ap.add_argument("--restore", action="store_true", help="put the original EXE back")
