@@ -11,7 +11,8 @@ Drag the game's EXE onto this file and choose the features, or use the command l
 FEATURES (Enter = all except debug)
     timingfix  Steady game speed at any frame rate, after long sessions and at every launch. Removes the
                64 FPS cap (Garfield 2, CT Special Forces) and the wait in every frame (Ratatouille, WALL-E,
-               Up); use a frame rate limiter in these five games.
+               Up); use a frame rate limiter in these five games. The other five games load levels faster,
+               and the frame rate matters much less for it.
     systemfix  Fixes the freeze on exit in CT Special Forces (Steam), the crash when a save file can't be
                written in Ratatouille (Russian), and Sitting Ducks (US) staying open in the background when
                it is closed during a video.
@@ -216,6 +217,7 @@ class Patcher:
     def timingfix(self):
         if self.game in OLD_ASOBO + BLACK_SHEEP:
             self._cpu_speed()
+            self._load_speed()
         else:
             self._no_frame_wait()
         if self.game == "CT Special Forces: Nemesis Strike":
@@ -249,6 +251,26 @@ class Patcher:
             why = "timingfix: ... and multiply by 0.24 instead of 4"
         self.write(m.start(1), struct.pack("<I", wait), "timingfix: measure the CPU speed for %d ms" % wait)
         self.write(factor, struct.pack("<I", new), why)
+
+    # Mummy, Sitting Ducks, Black Sheep games: a level file is a row of blocks, and one is read in pieces of
+    # 32 KB (Mummy 128 KB), one piece per frame. A piece becomes at least as large as the blocks of the game
+    # (up to 1 MB; Ugly Duckling and Noddy 3 MB), so a whole block is read in one frame. The game never reads
+    # more than one block at once, and its buffer always holds a whole block. Sizes are counted in sectors of
+    # 2 KB: pieces = sectors >> shift, rest = sectors & mask, so a piece must be a power of two. (The mask has
+    # the sign bit; sectors are never negative, so the code for that case doesn't matter.)
+    def _load_speed(self):
+        e, what = self.exe, "level loading"
+        shift = 11 if self.game in ("The Ugly Duckling and Me", "Noddy Taxi") else 9           # 4 MB, 1 MB
+        m = find(e, what, "8B C6 99 83 E2 ?? 03 C2 C1 F8 (??) 81 E6 (?? ?? ?? 80) 89 81 ?? ?? ?? ?? 79 05 4E 83 CE")[0]
+        n = find(e, what, "68 (?? ?? ?? 00) 6A 01 51 E8 ?? ?? ?? ?? 83 C4 10 3D (?? ?? ?? 00) [75|0F 85]")[0]
+        old = m.group(1)[0]
+        if u32(m.group(2)) != 0x80000000 | (1 << old) - 1 or {u32(g) for g in n.groups()} != {2048 << old}:
+            raise PatchError("could not find the code for '%s'." % what)
+        why = "timingfix: read level files in pieces of %d MB per frame instead of %d KB" % (2 << shift >> 10, 2 << old)
+        self.write(m.start(1), bytes([shift]), why)
+        self.write(m.start(2), struct.pack("<I", 0x80000000 | (1 << shift) - 1), why)
+        for k in (1, 2):
+            self.write(n.start(k), struct.pack("<I", 2048 << shift), why)
 
     # The message loop starts with Sleep(1) in every frame. That lasts one Windows timer step: 15.6 ms
     # (64 FPS), or 1 ms while something in the process has asked for it with timeBeginPeriod(1). In
