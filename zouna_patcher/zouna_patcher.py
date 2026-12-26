@@ -1,61 +1,30 @@
 #!/usr/bin/env python3
-"""
-Zouna engine patcher - Windows versions of these games:
-  Asobo Studio:       Ratatouille, WALL-E, (Disney-Pixar) Up, Garfield 2, CT Special Forces: Nemesis Strike,
-                      The Mummy: The Animated Series, Sitting Ducks
-  Black Sheep Studio: Championsheep Rally, The Ugly Duckling and Me, Noddy Taxi
-                      (their own branch of the engine, so some features differ or don't exist there)
+r"""
+Zouna engine patcher for the Windows versions of these games:
+  Asobo:        Ratatouille, WALL-E, Up, Garfield 2, CT Special Forces: Nemesis Strike,
+                The Mummy: The Animated Series, Sitting Ducks
+  Black Sheep:  Championsheep Rally, The Ugly Duckling and Me, Noddy Taxi
 
-It only changes bytes that are already in the EXE: it adds no code of its own and leaves no mark.
+Drag the game's EXE onto this file and choose the features, or use the command line:
+    python zouna_patcher.py "C:\Games\WALL-E\WALL-E.exe" [-f windowed,debug] [--check] [--restore] [-o new.exe]
 
-OPTIONS (pick one or several)
-    timingfix Steady game speed and no inconsistent frame rate cap:
-              - No 64 FPS cap (Ratatouille, WALL-E, Up, Garfield 2, CT Special Forces; the others never had
-                it). The games wait "1 ms" in every frame, which Windows stretches to 15.6 ms (64 FPS)
-                unless something in the game's process asked for a finer timer. Playing a video does that,
-                so the cap comes and goes. Without the wait there is never a cap: use a frame rate
-                limiter (graphics driver or RivaTuner), because physics can go wrong at high rates.
-              - No speed-up at high frame rates or after many hours of playing (all Asobo games).
-                Above 500 or 600 FPS, or when the game's clock has become coarse, a very short frame
-                counted as too much time. It still helps to restart the game every few days.
-              - The same speed at every launch (Mummy, Sitting Ducks, Black Sheep games): the CPU speed
-                is measured for 3 seconds at start-up instead of 0.25. Start-up takes almost 3 s longer.
-              - CT Special Forces: the game clock starts with the game instead of with Windows.
-    windowed  Run in a window (Ratatouille, Garfield 2, CT Special Forces, Mummy, Sitting Ducks), without the
-              right-click developer menu. Ratatouille, WALL-E, Up, Garfield 2 and CT Special Forces get
-              the gray, key-controlled developer menu instead. It stays hidden until you run
-              'EnablePopupMenu 1' (short: epm 1) from User.tsc; Up also needs 'EnableDebugViewport'.
-              WALL-E and Up keep their own -W switch for the window. The Black Sheep games are not
-              changed (startup script / Alt+Enter; they have neither menu).
-              Together with debug, the right-click menu stays instead (Up then has both menus).
-    debug     Developer features:
-              - the console window (all games), in the Asobo games with working tab pages
-              - the right-click developer menu, also in full screen (Asobo games)
-              - WALL-E, Up: the hidden cheat button codes, if this EXE has them locked
-                (they still need 'EnableDebugTools' in User.tsc)
-              - Black Sheep games: plain-text .tsc scripts load too (before the ciphered .csc)
-    all       all three (the default: the same as just pressing Enter)
+FEATURES (Enter = all except debug)
+    timingfix  Steady game speed at any frame rate, after long sessions and at every launch. Removes the
+               64 FPS cap (Garfield 2, CT Special Forces) and the wait in every frame (Ratatouille, WALL-E,
+               Up); use a frame rate limiter in these five games.
+    systemfix  Fixes the freeze on exit in CT Special Forces (Steam), the crash when a save file can't be
+               written in Ratatouille (Russian), and Sitting Ducks (US) staying open in the background when
+               it is closed during a video.
+    windowed   Asobo games only. Runs in a window (WALL-E and Up need -W on the command line), keeps
+               running but silent without the focus, and hides the mouse pointer over the window. The
+               gray developer menu replaces the right-click one; to use it, put 'EnablePopupMenu 1' in
+               User.tsc (Up: also 'EnableDebugViewport').
+    debug      Console window, right-click developer menu, cheat codes in WALL-E and Up (they also need
+               'EnableDebugTools' in User.tsc), plain-text .tsc scripts in the Black Sheep games.
+               With windowed, the mouse pointer stays visible.
 
-EASY WAY (Windows)
-    Drag the game's EXE onto this file. It asks which options you want (Enter = all).
-
-COMMAND LINE
-    python zouna_debug_patcher.py "C:\\Games\\WALL-E\\WALL-E.exe"                     ask, then patch
-    python zouna_debug_patcher.py "...\\WALL-E.exe" -f windowed,debug                 only these options
-    python zouna_debug_patcher.py "...\\WALL-E.exe" -f all --check                    show the changes, write nothing
-    python zouna_debug_patcher.py "...\\WALL-E.exe" --restore                         undo
-    python zouna_debug_patcher.py "...\\WALL-E.exe" -f debug -o patched.exe           write a separate file
-
-ALREADY POSSIBLE WITHOUT A PATCH
-    User.tsc (Asobo games, one command per line, next to the EXE): EnableDebugTools (button codes),
-    EnablePopupMenu 1 (gray menu; needs 'windowed' without 'debug', except in Up),
-    EnableDebugViewport (Up), EnableL2R2, DisableIngameConsole, DisplayFPS.
-    WALL-E and Up: -W on the command line for a window. Black Sheep games: startup script or Alt+Enter.
-
-The original is kept next to the EXE as <name>.exe.original. Running the patcher again always starts
-from that original, so you can change your mind about the options at any time.
-
-Needs Python 3.8 or newer. No other packages.
+Only existing bytes are changed. The original is kept as <name>.exe.original, and every run starts from it.
+Needs Python 3.8 or newer.
 """
 import argparse
 import os
@@ -64,7 +33,8 @@ import struct
 import sys
 
 BACKUP_SUFFIX = ".original"
-OPTIONS = ["timingfix", "windowed", "debug"]
+FEATURES = ["timingfix", "systemfix", "windowed", "debug"]
+DEFAULT = [x for x in FEATURES if x != "debug"]           # just pressing Enter
 
 OLD_ASOBO = ("The Mummy: The Animated Series", "Sitting Ducks")
 BLACK_SHEEP = ("Championsheep Rally", "The Ugly Duckling and Me", "Noddy Taxi")
@@ -155,6 +125,24 @@ class Exe:
         data_rva, size = struct.unpack_from("<II", self.d, root + t)
         return self.off(self.base + data_rva), size
 
+    def imported(self, function):
+        """Address of the slot through which the game calls this Windows function, or None."""
+        rva = self._u32(self.opt + 96 + 8)
+        while rva and self._u32(self.off(self.base + rva) + 12):
+            d = self.off(self.base + rva)
+            names, slots = self._u32(d) or self._u32(d + 16), self._u32(d + 16)
+            while True:
+                name = self._u32(self.off(self.base + names))
+                if not name:
+                    break
+                if not name & 0x80000000:
+                    at = self.off(self.base + name) + 2
+                    if self.d[at:at + len(function) + 1] == function.encode() + b"\0":
+                        return self.base + slots
+                names, slots = names + 4, slots + 4
+            rva += 20
+        return None
+
     def number(self, fmt, va):
         return struct.unpack_from(fmt, self.d, self.off(va))[0]
 
@@ -221,8 +209,8 @@ class Patcher:
             self.exe.d[off:off + len(new)] = new
             self.log.append((off, old, bytes(new), why))
 
-    def note(self, option, text):
-        self.notes.append("%s: %s" % (option, text))
+    def note(self, feature, text):
+        self.notes.append("%s: %s" % (feature, text))
 
     # ---- timingfix --------------------------------------------------------------------------
     def timingfix(self):
@@ -232,10 +220,11 @@ class Patcher:
             self._no_frame_wait()
         if self.game == "CT Special Forces: Nemesis Strike":
             # The game clock uses timer mode 4 (time since Windows started); mode 5 is the same
-            # counter measured from the game's start-up.
-            m = find(self.exe, "game clock", "6A (04) E8 ?? ?? ?? ?? 59 C3 90 90 90 90 90 90 90 E9 EB FF FF FF")[0]
+            # counter measured from the game's start-up. (The 7 bytes in the middle are filler, which
+            # differs in the Steam version.)
+            m = find(self.exe, "game clock", "6A (04) E8 ?? ?? ?? ?? 59 C3 ?? ?? ?? ?? ?? ?? ?? E9 EB FF FF FF")[0]
             self.write(m.start(1), b"\x05", "timingfix: game clock counts from game start (timer mode 5)")
-        if self.game not in BLACK_SHEEP:      # these take the time from exact 64-bit cycle counts
+        if self.game not in BLACK_SHEEP:      # these have exact 64-bit frame times
             self._short_frames()
 
     # Mummy, Sitting Ducks, Black Sheep games: start-up waits until GetTickCount has gone up by 250 and
@@ -261,8 +250,10 @@ class Patcher:
         self.write(factor, struct.pack("<I", new), why)
 
     # The message loop starts with Sleep(1) in every frame. That lasts one Windows timer step: 15.6 ms
-    # (64 FPS), or 1 ms while something in the process has asked for it with timeBeginPeriod(1), as the
-    # Bink video DLL and DirectShow do. Sleep(0) only gives way to other threads that are ready to run.
+    # (64 FPS), or 1 ms while something in the process has asked for it with timeBeginPeriod(1). In
+    # Ratatouille, WALL-E and Up the Bink video DLL does that and mostly leaves it on, so there the wait
+    # is usually short; in Garfield 2 and CTSF, DirectShow only does it during a video. Sleep(0) only
+    # gives way to other threads that are ready to run.
     # In the background the loop still does its own Sleep(100) (the 6A 64 part; both must call the same
     # function), so an inactive game doesn't take a whole CPU core.
     def _no_frame_wait(self):
@@ -271,8 +262,10 @@ class Patcher:
                  "90 90 90 90 90 90 6A (01) FF 15 (?? ?? ?? ??) E9 43 FF FF FF")[0]        # Garfield 2, CTSF
         find(self.exe, "frame wait", "74 08 6A 64 FF 15 " + m.group(2).hex(" ").upper(),
              start=m.start() - 0x80, end=m.end() + 0xC0)
-        self.write(m.start(1), b"\x00", "timingfix: no 64 FPS cap (Sleep(1) -> Sleep(0) in every frame)")
-        self.note("timingfix", "the frame rate has no cap now; use a frame rate limiter")
+        self.write(m.start(1), b"\x00", "timingfix: no %s (Sleep(1) -> Sleep(0))" %
+                   ("64 FPS cap" if self.game in ("Garfield 2", "CT Special Forces: Nemesis Strike")
+                    else "wait in every frame"))
+        self.note("timingfix", "use a frame rate limiter, because physics can go wrong at high frame rates")
 
     # A frame shorter than 1/600 s (1/500 s in PAL mode) counts as 1/600 s; in Sitting Ducks only a frame
     # of 0 s is replaced, by 1/60 s. So the game runs too fast above that frame rate, and also once its
@@ -313,6 +306,58 @@ class Patcher:
             self.write(off, struct.pack("<I", self.exe.constant(fmt, tiny, "shortest frame")),
                        "timingfix: shortest frame 0.0001 s instead of " + old)
 
+    # ---- systemfix --------------------------------------------------------------------------
+    def systemfix(self):
+        if self.game == "CT Special Forces: Nemesis Strike":
+            self._exit_freeze()
+        elif self.game == "Ratatouille":
+            self._failed_save()
+        elif self.game == "Sitting Ducks":
+            self._lost_quit()
+        else:
+            self.note("systemfix", "nothing to fix in this game")
+
+    # Exit tells the file loader thread to quit, waits for its "round finished" signal without a time
+    # limit, and then for the thread itself. The thread doesn't signal again when it quits, so if the last
+    # signal is already used up, the first wait never ends. Its time limit becomes 0. The Russian version
+    # doesn't have that wait.
+    def _exit_freeze(self):
+        bad = find(self.exe, "exit freeze", "6A (FF) 8D 6E 10 C6 06 01 8B CD E8 ?? ?? ?? ?? 8B 46 04 6A FF 50 FF 15",
+                   expect=(0, 1))
+        if bad:
+            self.write(bad[0].start(1), b"\x00", "systemfix: no endless wait for the file loader's signal at exit")
+        else:
+            find(self.exe, "exit freeze", "6A FF 8B 46 04 C6 06 01 50 FF 15")
+            self.note("systemfix", "this version doesn't have the exit freeze")
+
+    # If the save file can't be opened, the Russian version still closes it: push eax (0), jmp to the
+    # fclose call. The jump now goes just past that call, to the code that cleans up the stack and
+    # returns error 9. The other versions jump there already.
+    def _failed_save(self):
+        close = "56 E8 ?? ?? ?? ?? 83 C4 04 B8 09 00 00 00 89 47 18"
+        write = "56 6A 01 8D [84 24 ?? ?? ?? ??|44 24 ??] 68 28 20 00 00 50 E8 ?? ?? ?? ?? 83 C4 10 83 F8 01 74 ?? "
+        bad = find(self.exe, "failed save", "85 F6 75 03 50 EB (1E) " + write + close, expect=(0, 1))
+        if bad:
+            self.write(bad[0].start(1), b"\x23", "systemfix: a save file that can't be opened isn't closed any more")
+        else:
+            find(self.exe, "failed save", "85 F6 74 23 " + write + close)
+            self.note("systemfix", "this version doesn't have the save crash")
+
+    # Closing the window calls PostQuitMessage(0) in the US versions. While a video plays, the video
+    # player's own message loop takes that message and ignores it, so the game never ends. The call now goes
+    # to ExitProcess(0): only its address changes. The Russian version shuts down and exits there already.
+    def _lost_quit(self):
+        e, what = self.exe, "closed during a video"
+        bad = find(e, what, "53 FF 15 (?? ?? ?? ??) EB ?? 8B C7 2B C3 74", expect=(0, 1))
+        if bad:
+            leave = e.imported("ExitProcess")
+            if u32(bad[0].group(1)) != e.imported("PostQuitMessage") or not leave:
+                raise PatchError("could not find the code for '%s'." % what)
+            self.write(bad[0].start(1), struct.pack("<I", leave), "systemfix: closing the window always ends the game")
+        else:
+            find(e, what, "E8 ?? ?? ?? ?? E8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 53 E8 ?? ?? ?? ?? 8B C7 2B C3 74")
+            self.note("systemfix", "this version always ends when its window is closed")
+
     # ---- windowed ---------------------------------------------------------------------------
     # The Direct3D setup ORs 1 ("full screen") into the option flags and sets params.Windowed = FALSE.
     # One byte each: the OR gets a register that adds nothing, and the store gets one that holds 1.
@@ -323,10 +368,10 @@ class Patcher:
             self.note("windowed", "not changed - use the startup script or Alt+Enter")
             return
         if g in ("WALL-E", "Up"):
-            self.note("windowed", "start the game with -W for a window" +
-                      ("" if "debug" in self.chosen else "; this option only changes the developer menu"))
+            self.note("windowed", "start the game with -W for a window")
         else:
             self._window()
+        self._focus()
         if "debug" in self.chosen:            # debug wants the right-click menu, and wins
             if g not in OLD_ASOBO + ("Up",):
                 self.note("windowed", "debug keeps the right-click menu; for the gray menu, choose "
@@ -364,6 +409,71 @@ class Patcher:
                 return
         raise PatchError("could not find the code for 'windowed mode'. This EXE is a version the patcher "
                          "does not know, or it is already modified or copy-protected.")
+
+    # The games keep a flag "active". While it is 0, the message loop waits for messages (GetMessage)
+    # instead of running the game. All of them clear it when the window is minimised; Ratatouille, WALL-E
+    # and Up also when it loses the focus.
+    def _focus(self):
+        e, g = self.exe, self.game
+        loops = find(e, "message loop", "80 3D (?? ?? ?? ??) (00) (74) 11 6A 01 6A 00",
+                     "A0 (?? ?? ?? ??) 84 (C0) (74) 11 6A 01 6A 00", expect=range(1, 10))
+        active = loops[0].group(1)
+        act = active.hex(" ").upper()
+        if any(m.group(1) != active for m in loops):
+            raise PatchError("could not find the code for 'message loop'.")
+        if g in ("Ratatouille", "WALL-E", "Up"):
+            self._no_pause(act, loops)
+        if "debug" in self.chosen:
+            self.note("windowed", "debug keeps the mouse pointer visible, for its menu and console")
+            return
+        # Over the window, the pointer is only hidden if the full screen option is set. The test now looks
+        # at "active" instead: only its address changes.
+        m = find(e, "mouse pointer",
+                 "F6 05 (?? ?? ?? ??) 01 [74 ??|0F 84 ?? ?? ?? ??] [6A 00|53] FF 15",
+                 "84 1D (?? ?? ?? ??) 0F 84 ?? ?? ?? ?? 80 3D %s 00 0F 84 ?? ?? ?? ?? 6A 00 FF 15" % act,
+                 "A1 (?? ?? ?? ??) 83 E0 01 33 C9 0B C1 0F 84 ?? ?? ?? ?? 38 0D %s 0F 84 ?? ?? ?? ?? 51 FF 15"
+                 % act)[0]
+        self.write(m.start(1), active, "windowed: mouse pointer hidden while the game is active")
+
+    # The message loop tests "active" twice: before it takes a message and when it is done. Both tests now
+    # wait while the "minimised" flag is set instead. "active" itself still follows the focus. (The third
+    # place that looks the same is in an unused function: a message loop for a console thread.)
+    def _no_pause(self, active, loops):
+        e = self.exe
+        done = find(e, "message loop", "80 3D (%s) (00) (74) [AD|88] A0" % active,
+                    "A0 (%s) 84 (C0) (74) AD A0" % active)[0]
+        loops = [m for m in loops if 0 < done.start() - m.start() < 0xC0] + [done]
+        if len(loops) != 2:
+            raise PatchError("could not find the code for 'message loop' (%d matches)." % len(loops))
+        m = find(e, "minimised window", "[C6 05 %s 00|88 1D %s] [C6 05 (?? ?? ?? ??) 01|88 1D (?? ?? ?? ??)] [E9|EB]"
+                 % (active, active))[0]
+        minimised = m.group(1) or m.group(2)
+        for m in loops:
+            why = "windowed: keep running without the focus (wait only while minimised)"
+            self.write(m.start(1), minimised, why)
+            if m.group(2) == b"\x00":                 # cmp flag, 0 / je  ->  cmp flag, 1 / je
+                self.write(m.start(2), b"\x01", why)
+            else:                                     # test al, al / je  ->  test al, al / jne
+                self.write(m.start(3), b"\x75", why)
+        # Closing the window sets "active" to 1, so that the loops stop waiting and the game can quit. They
+        # wait for "minimised" now, so that is cleared instead.
+        m = find(e, "window closed", "C6 05 (%s) (01) E8 ?? ?? ?? ?? [E9|EB]" % active)[0]
+        why = "windowed: closing the window always ends the wait"
+        self.write(m.start(1), minimised, why)
+        self.write(m.start(2), b"\x00", why)
+        if self.game == "WALL-E":
+            # On losing the focus, WALL-E also sends itself WM_SIZE (5) with "minimised". That becomes
+            # WM_NULL (0), which does nothing. Windows still sends the real one when it is minimised.
+            m = find(e, "minimised message", "6A 00 53 6A (05) 50 FF 15")[0]
+            self.write(m.start(1), b"\x00", "windowed: losing the focus doesn't count as minimised")
+        # Losing the focus also calls the video manager's pause function, which nothing else uses. It turns
+        # the volume to 0 and then calls BinkPause(video, 1); getting the focus back undoes both. With
+        # BinkPause(video, 0) it only mutes. (Windows mutes the games' other sounds by itself.)
+        m = find(e, "video pause", "83 FF 08 7C ?? 8B 8E A4 00 00 00 6A (01) 51 FF 15")[0]
+        self.write(m.start(1), b"\x00", "windowed: videos are muted instead of paused without the focus")
+        if self.game == "Up":
+            m = find(e, "pause menu", "C6 05 %s 00 75 07 C6 05 ?? ?? ?? ?? (01) 8B 0D" % active)[0]
+            self.write(m.start(1), b"\x00", "windowed: no pause menu when the focus is lost")
 
     # ---- the developer menus (Asobo games) ----------------------------------------------------
     # The right-click handler starts with "if (full screen) return".
@@ -517,14 +627,14 @@ def identify(data):
     raise PatchError("this does not look like one of the supported Zouna engine games.")
 
 
-def patch(data, options, game=None):
+def patch(data, features, game=None):
     """Returns (patched bytes, log, notes). Raises PatchError and changes nothing if anything is off."""
     exe = Exe(data)
     game = game or identify(data)
     p = Patcher(exe, game)
-    p.chosen = options
-    for name in OPTIONS:
-        if name in options:
+    p.chosen = features
+    for name in FEATURES:
+        if name in features:
             getattr(p, name)()
     return bytes(exe.d), p.log, p.notes
 
@@ -548,12 +658,12 @@ def write_safely(path, data):
             os.remove(tmp)
 
 
-def parse_options(text):
+def parse_features(text):
     chosen = []
-    for x in re.split(r"[,\s]+", (text.strip() or "all").lower()):
-        if x not in ["all"] + OPTIONS:
-            raise PatchError("unknown option: %s. Choose from: %s, all" % (x, ", ".join(OPTIONS)))
-        for y in (OPTIONS if x == "all" else [x]):
+    for x in re.split(r"[,\s]+", (text.strip() or ",".join(DEFAULT)).lower()):
+        if x not in ["all"] + FEATURES:
+            raise PatchError("unknown feature: %s. Choose from: %s, all" % (x, ", ".join(FEATURES)))
+        for y in (FEATURES if x == "all" else [x]):
             if y not in chosen:
                 chosen.append(y)
     return chosen
@@ -582,23 +692,23 @@ def run(args):
         source = current
     Exe(source)                     # complains early about Mac files and the like
     game = identify(source)
-    print("Game:    " + game)
-    if args.options is None:
+    print("Game:     " + game)
+    if args.features is None:
         if sys.stdin and sys.stdin.isatty():
-            args.options = input("Options (%s; several with commas; Enter = all): " % ", ".join(OPTIONS))
+            args.features = input("Features (%s, all; Enter = all except debug): " % ", ".join(FEATURES))
         else:
-            args.options = "all"
-    options = parse_options(args.options)
-    print("Options: " + ", ".join(options))
+            args.features = ""
+    features = parse_features(args.features)
+    print("Features: " + ", ".join(features))
 
-    result, log, notes = patch(source, options, game)
+    result, log, notes = patch(source, features, game)
     for n in notes:
         print("  Note - " + n)
     if not log:
         if source is not current and not (args.check or args.output):
             write_safely(path, source)
             os.remove(backup)
-            print("\nNothing to patch for these options, so the original EXE is back in place.")
+            print("\nNothing to patch for these features, so the original EXE is back in place.")
         else:
             print("\nNothing to change.")
         return
@@ -625,8 +735,8 @@ def run(args):
 def main():
     ap = argparse.ArgumentParser(description="Patch Zouna engine games (Windows).")
     ap.add_argument("exe", nargs="?", help="the game's EXE")
-    ap.add_argument("-f", "--options", "--features", dest="options",
-                    help="comma separated: timingfix, windowed, debug, or all (asked if left out)")
+    ap.add_argument("-f", "--features",
+                    help="comma separated: %s, or all (asked if left out)" % ", ".join(FEATURES))
     ap.add_argument("-o", "--output", help="write the patched EXE here instead of replacing it")
     ap.add_argument("--check", action="store_true", help="show what would change, write nothing")
     ap.add_argument("--restore", action="store_true", help="put the original EXE back")
