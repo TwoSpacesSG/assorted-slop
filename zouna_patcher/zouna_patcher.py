@@ -228,25 +228,26 @@ class Patcher:
             self._short_frames()
 
     # Mummy, Sitting Ducks, Black Sheep games: start-up waits until GetTickCount has gone up by 250 and
-    # counts the CPU cycles. The tick count moves in steps of 15.6 ms, so that is up to 7% off. Wait 3000.
+    # counts the CPU cycles. The tick count moves in steps of 15.625 ms and the wait starts somewhere inside
+    # a step, so the speed is up to 7% off. A longer wait makes that smaller.
     def _cpu_speed(self):
+        e, what = self.exe, "CPU speed measurement"
         if self.game in OLD_ASOBO:
             # seconds per cycle = 0.25 / cycles: divide 3.0 instead
-            m = find(self.exe, "CPU speed measurement",
-                     "81 C6 (FA 00 00 00) FF D7 3B C6 72 FA 8D 44 24 ?? 50 E8 ?? ?? ?? ?? DF 6C 24 ?? 83 C4 04 "
-                     "DC 3D (?? ?? ?? ??)")[0]
-            factor, new = m.start(2), self.exe.constant("<d", 3.0, "CPU speed measurement")
-            why = "timingfix: ... and divide 3.0 s by the cycles"
+            m = find(e, what, "81 C6 (FA 00 00 00) FF D7 3B C6 72 FA 8D 44 24 ?? 50 E8 ?? ?? ?? ?? DF 6C 24 ?? "
+                              "83 C4 04 DC 3D (?? ?? ?? ??)")[0]
+            wait, factor, new = 3000, m.start(2), e.constant("<d", 3.0, what)             # 0% to +0.52%
+            why = "timingfix: ... and divide 3 s by the cycles"
         else:
-            # cycles per second = cycles (in units of 65536) * 65536 * 4.0: multiply by 1/3 instead of 4.0
-            m = find(self.exe, "CPU speed measurement", "81 C6 (FA 00 00 00) FF D7 3B C6 72 FA 0F 31")[0]
-            four = [x for x in pattern("D8 0D (?? ?? ?? ??)").finditer(self.exe.d, m.end(), m.end() + 0x60)
-                    if self.exe.number("<f", u32(x.group(1))) == 4.0]
+            # cycles per second = cycles (in units of 65536) * 65536 * 4.0: multiply by 0.24 instead of 4.0
+            m = find(e, what, "81 C6 (FA 00 00 00) FF D7 3B C6 72 FA 0F 31")[0]
+            four = [x for x in pattern("D8 0D (?? ?? ?? ??)").finditer(e.d, m.end(), m.end() + 0x60)
+                    if e.number("<f", u32(x.group(1))) == 4.0]
             if not four:
-                raise PatchError("could not find the code for 'CPU speed measurement'.")
-            factor, new = four[0].start(1), self.exe.constant("<f", 1 / 3, "CPU speed measurement")
-            why = "timingfix: ... and multiply by 1/3 instead of 4"
-        self.write(m.start(1), struct.pack("<I", 3000), "timingfix: measure the CPU speed for 3000 ms")
+                raise PatchError("could not find the code for '%s'." % what)
+            wait, factor, new = 4164, four[0].start(1), e.constant("<f", 0.24, what)      # -0.13% to +0.25%
+            why = "timingfix: ... and multiply by 0.24 instead of 4"
+        self.write(m.start(1), struct.pack("<I", wait), "timingfix: measure the CPU speed for %d ms" % wait)
         self.write(factor, struct.pack("<I", new), why)
 
     # The message loop starts with Sleep(1) in every frame. That lasts one Windows timer step: 15.6 ms
