@@ -253,20 +253,19 @@ class Patcher:
         self.write(factor, struct.pack("<I", new), why)
 
     # Mummy, Sitting Ducks, Black Sheep games: a level file is a row of blocks, and one is read in pieces of
-    # 32 KB (Mummy 128 KB), one piece per frame. A piece becomes at least as large as the blocks of the game
-    # (up to 1 MB; Ugly Duckling and Noddy 3 MB), so a whole block is read in one frame. The game never reads
-    # more than one block at once, and its buffer always holds a whole block. Sizes are counted in sectors of
-    # 2 KB: pieces = sectors >> shift, rest = sectors & mask, so a piece must be a power of two. (The mask has
-    # the sign bit; sectors are never negative, so the code for that case doesn't matter.)
+    # 32 KB (Mummy 128 KB), one piece per frame. A piece becomes 1 MB. The blocks are up to 1 MB, or 3 MB in
+    # Ugly Duckling and Noddy. The game never reads more than one block at once, and its buffer always holds a
+    # whole block. Sizes are counted in sectors of 2 KB: pieces = sectors >> shift, rest = sectors & mask, so a
+    # piece must be a power of two. (The mask has the sign bit; sectors are never negative, so the code for
+    # that case doesn't matter.)
     def _load_speed(self):
-        e, what = self.exe, "level loading"
-        shift = 11 if self.game in ("The Ugly Duckling and Me", "Noddy Taxi") else 9           # 4 MB, 1 MB
+        e, what, shift = self.exe, "level loading", 9
         m = find(e, what, "8B C6 99 83 E2 ?? 03 C2 C1 F8 (??) 81 E6 (?? ?? ?? 80) 89 81 ?? ?? ?? ?? 79 05 4E 83 CE")[0]
         n = find(e, what, "68 (?? ?? ?? 00) 6A 01 51 E8 ?? ?? ?? ?? 83 C4 10 3D (?? ?? ?? 00) [75|0F 85]")[0]
         old = m.group(1)[0]
         if u32(m.group(2)) != 0x80000000 | (1 << old) - 1 or {u32(g) for g in n.groups()} != {2048 << old}:
             raise PatchError("could not find the code for '%s'." % what)
-        why = "timingfix: read level files in pieces of %d MB per frame instead of %d KB" % (2 << shift >> 10, 2 << old)
+        why = "timingfix: read level files in pieces of 1 MB per frame instead of %d KB" % (2 << old)
         self.write(m.start(1), bytes([shift]), why)
         self.write(m.start(2), struct.pack("<I", 0x80000000 | (1 << shift) - 1), why)
         for k in (1, 2):
