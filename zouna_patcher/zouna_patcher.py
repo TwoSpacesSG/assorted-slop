@@ -20,8 +20,14 @@ FEATURES (Enter = all except debug)
                running but silent without the focus, and hides the mouse pointer over the window. The
                gray developer menu replaces the right-click one; to use it, put 'EnablePopupMenu 1' in
                User.tsc (Up: also 'EnableDebugViewport').
+    widescreen The Mummy and Sitting Ducks only. Replaces the six resolutions in the game's settings. The
+               settings program still shows the old names:
+                   640x480  is now 1280x720       1152x864  is now 1536x864
+                   800x600  is now 1366x768       1280x1024 is now 1920x1080
+                   1024x768 is now 1440x900       1600x1200 is now 2560x1440
     debug      Console window, right-click developer menu, cheat codes in WALL-E and Up (they also need
-               'EnableDebugTools' in User.tsc), plain-text .tsc scripts in the Black Sheep games.
+               'EnableDebugTools' in User.tsc). Black Sheep games: plain-text .tsc scripts, and the
+               developer menu is a menu bar at the top of the window (Alt+Enter switches to a window).
                With windowed, the mouse pointer stays visible.
 
 Only existing bytes are changed. The original is kept as <name>.exe.original, and every run starts from it.
@@ -34,7 +40,7 @@ import struct
 import sys
 
 BACKUP_SUFFIX = ".original"
-FEATURES = ["timingfix", "systemfix", "windowed", "debug"]
+FEATURES = ["timingfix", "systemfix", "windowed", "widescreen", "debug"]
 DEFAULT = [x for x in FEATURES if x != "debug"]           # just pressing Enter
 
 OLD_ASOBO = ("The Mummy: The Animated Series", "Sitting Ducks")
@@ -497,6 +503,29 @@ class Patcher:
             m = find(e, "pause menu", "C6 05 %s 00 75 07 C6 05 ?? ?? ?? ?? (01) 8B 0D" % active)[0]
             self.write(m.start(1), b"\x00", "windowed: no pause menu when the focus is lost")
 
+    # ---- widescreen ---------------------------------------------------------------------------
+    # Mummy, Sitting Ducks: the registry value VideoMode (0 to 5) picks a width and height from a list in
+    # the EXE. Only that one piece of code reads the list. The 3D view keeps its height and takes its width
+    # from the resolution, so a wide one shows more at the sides and cuts nothing off.
+    OLD_MODES = ((640, 480), (800, 600), (1024, 768), (1152, 864), (1280, 1024), (1600, 1200))
+    NEW_MODES = ((1280, 720), (1366, 768), (1440, 900), (1536, 864), (1920, 1080), (2560, 1440))
+
+    def widescreen(self):
+        if self.game not in OLD_ASOBO:
+            self.note("widescreen", "only changes The Mummy and Sitting Ducks")
+            return
+        e, what = self.exe, "list of resolutions"
+        m = find(e, what, "8B 34 C5 (?? ?? ?? ??) 8B 04 C5 (?? ?? ?? ??)")[0]      # height, width
+        at = e.off(u32(m.group(2)))
+        old = struct.pack("<12I", *sum(self.OLD_MODES, ()))
+        if u32(m.group(1)) != u32(m.group(2)) + 4 or e.d[at:at + len(old)] != old:
+            raise PatchError("could not find the code for '%s'." % what)
+        for i, (a, b) in enumerate(zip(self.OLD_MODES, self.NEW_MODES)):
+            self.write(at + 8 * i, struct.pack("<2I", *b), "widescreen: %dx%d -> %dx%d" % (a + b))
+        self.note("widescreen", "the settings program still shows the old names. Choose:")
+        for a, b in zip(self.OLD_MODES, self.NEW_MODES):
+            self.notes.append("           %-9s for %dx%d" % ("%dx%d" % a, *b))
+
     # ---- the developer menus (Asobo games) ----------------------------------------------------
     # The right-click handler starts with "if (full screen) return".
     def _rightclick_code(self):
@@ -563,8 +592,7 @@ class Patcher:
         self._console()
         if self.game in BLACK_SHEEP:
             self._scripts()
-            self.note("debug", "there is no right-click developer menu to switch on (Black Sheep Studio's own "
-                               "branch of the engine doesn't open one)")
+            self._menu_bar()
             return
         # In full screen the right-click menu is blocked. Not needed if 'windowed' forces a window;
         # WALL-E and Up still start in full screen unless they get -W.
@@ -622,6 +650,21 @@ class Patcher:
     def _scripts(self):
         self._gameflag_clear(0x40000, "script loading", "debug: plain .tsc scripts (GameFlag start value "
                                                          "without 0x40000)", None)
+
+    # Black Sheep games: menu 117 is loaded and its entries work, but nothing opens it. When the game
+    # registers its window class, it gives the window's title as the menu's name too, and there is no
+    # such menu. With 117 as the name, Windows shows the menu as a menu bar and sends its clicks to the
+    # game's window procedure, which already passes them on to the menu's functions.
+    def _menu_bar(self):
+        e = self.exe
+        if not e.resource(4, 117):
+            raise PatchError("could not find the developer menu (menu resource 117).")
+        slot = struct.pack("<I", e.imported("RegisterClassA") or 0).hex(" ").upper()
+        m = [x for x in find(e, "window class", "C7 44 24 (??) (?? ?? ?? ??) C7 44 24 (??) (?? ?? ?? ??) FF 15 " + slot)
+             if x.group(2) == x.group(4) and x.group(3)[0] == x.group(1)[0] + 4]
+        if not m:
+            raise PatchError("could not find the code for 'window class'.")
+        self.write(m[0].start(2), struct.pack("<I", 117), "debug: developer menu as a menu bar (menu resource 117)")
 
     def _gameflag_clear(self, bit, what, why, test):
         e = self.exe
@@ -717,7 +760,8 @@ def run(args):
     print("Game:     " + game)
     if args.features is None:
         if sys.stdin and sys.stdin.isatty():
-            args.features = input("Features (%s, all; Enter = all except debug): " % ", ".join(FEATURES))
+            args.features = input("Features (%s, all; Enter = all except debug): "
+                                  % ", ".join(FEATURES))
         else:
             args.features = ""
     features = parse_features(args.features)
@@ -725,7 +769,7 @@ def run(args):
 
     result, log, notes = patch(source, features, game)
     for n in notes:
-        print("  Note - " + n)
+        print(n if n[0] == " " else "  Note - " + n)
     if not log:
         if source is not current and not (args.check or args.output):
             write_safely(path, source)
