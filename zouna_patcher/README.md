@@ -7,9 +7,9 @@ Each supported game (one of the several old Windows games by Asobo Studio or Bla
 `timingfix`:
 This feature enables various fixes and improvements to the games' timing.
 * Special Forces: Nemesis Strike should no longer rely on the clock since Windows startup (reducing "speed glitch" if Windows has been running for long)
-* Sitting Ducks/The Mummy 2004/Championsheep Rally/The Ugly Duckling and Me/Noddy Taxi take longer to launch measuring their speed (which should drastically reduce their speed variance between launches)
-* 64 FPS cap is applied in all Asobo games as opposed to only Nemesis Strike and Garfield 2 (for Ratatouille, WALL-E and Up this also requires patching the Bink library with the patcher)
-* all Asobo games no longer have a threshold above which they speed up (500 FPS in The Mummy 2004 and Garfield 2, 600 FPS in Nemesis Strike, Ratatouille, WALL-E and Up, and in regards to Sitting Ducks if the game is played at 60 FPS for 4.5 days then it speeds up after prolonged play) and they also no longer change their game speed if played for several days straight until about a week in (e.g. Ratatouille did about 3 days in at 60 FPS)
+* Sitting Ducks/The Mummy 2004/Championsheep Rally/The Ugly Duckling and Me/Noddy Taxi take 3-4 seconds at startup as opposed to 0.25 seconds to launch measuring the CPU speed (which should drastically reduce their speed variance between launches)
+* 64 FPS cap is applied in Ratatouille, WALL-E and Up in addition to Nemesis Strike and Garfield 2 (this also requires patching the Bink library with the patcher)
+* All Asobo games no longer have a threshold above which they speed up (500 FPS in The Mummy 2004 and Garfield 2, 600 FPS in Nemesis Strike, Ratatouille, WALL-E and Up, and in regards to Sitting Ducks if the game is played at 60 FPS for 4.5 days then it speeds up after prolonged play) and they also no longer change their game speed if played for several days straight until about a week in (e.g. Ratatouille did about 3 days in at 60 FPS)
 * Sitting Ducks/The Mummy 2004/Championsheep Rally/The Ugly Duckling and Me/Noddy Taxi also load the data in larger chunks for faster loads.
 
 `systemfix`:
@@ -32,4 +32,4 @@ This feature enables the debugging features only really accessible by editing th
 * Button codes (patching only required in WALL-E)
 * TSC scripts without ciphering (patching only required in Black Sheep games).
 
-Special thanks to Sabe and felipebread for prior research.
+Special thanks to Sabe, felipebread and SansForSSBU (Joseph) for prior research.
