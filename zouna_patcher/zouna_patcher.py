@@ -9,11 +9,10 @@ Drag the game's EXE onto this file and choose the features, or use the command l
     python zouna_patcher.py "C:\Games\WALL-E\WALL-E.exe" [-f windowed,debug] [--check] [--restore] [-o new.exe]
 
 FEATURES (Enter = all except debug)
-    timingfix  A steady 64 FPS without a frame rate limiter, in all Asobo games. Ratatouille, WALL-E and Up
-               also need a change in binkw32.dll, which is patched along with the EXE if it is in the same
-               folder. No speed-up at very high frame rates or after long sessions. The Mummy, Sitting
-               Ducks and the Black Sheep games run at the same speed at every launch (starting takes 3 to
-               4 seconds longer) and load levels faster.
+    timingfix  Asobo games: no speed-up at very high frame rates or after long sessions. Ratatouille, WALL-E
+               and Up: a steady 64 FPS, also after videos (needs a change in binkw32.dll, which is patched
+               along with the EXE if it is in the same folder). The Mummy, Sitting Ducks and the Black Sheep
+               games: the same speed at every launch (starting takes 3 to 4 seconds longer) and faster loading.
     systemfix  Fixes the freeze on exit in CT Special Forces (Steam), the crash when a save file can't be
                written in Ratatouille (Russian), and Sitting Ducks (US) staying open in the background when
                it is closed during a video.
@@ -231,12 +230,12 @@ class Patcher:
         if g in OLD_ASOBO + BLACK_SHEEP:
             self._cpu_speed()
             self._load_speed()
-        if g in BLACK_SHEEP:                  # these have exact 64-bit frame times, but no wait to use
+        if g in BLACK_SHEEP:                  # these have exact 64-bit frame times
             self.note("timingfix", "there is no 64 FPS limit for this game (in a window, the screen's refresh "
                                    "rate is the limit)")
             return
         if g in OLD_ASOBO:
-            self._frame_limit()
+            self.note("timingfix", "there is no 64 FPS limit for this game")
         if g == "CT Special Forces: Nemesis Strike":
             # The game clock uses timer mode 4 (time since Windows started); mode 5 is the same
             # counter measured from the game's start-up. (The 7 bytes in the middle are filler, which
@@ -245,18 +244,9 @@ class Patcher:
             self.write(m.start(1), b"\x05", "timingfix: game clock counts from game start (timer mode 5)")
         self._short_frames()
 
-    # Where the 64 FPS come from: Sleep(1) lasts until the next step of the Windows timer, and there are 64
-    # steps in a second. The five newer Asobo games do that at the start of every frame. Mummy and Sitting
-    # Ducks have a Sleep(100) at the end of their message loop, but only use it while Direct3D has lost the
-    # graphics card. The jump over it now goes to the next instruction, and it becomes Sleep(1).
-    def _frame_limit(self):
-        e, what = self.exe, "frame rate limit"
-        slot = struct.pack("<I", e.imported("Sleep") or 0).hex(" ").upper()
-        m = find(e, what, "85 F6 74 14 8D 54 24 10 52 FF D5 8D 44 24 10 50 FF 15 ?? ?? ?? ?? EB 11 "
-                          "A0 ?? ?? ?? ?? 84 C0 74 (08) 6A (64) FF 15 %s 8B 44 24 14" % slot)[0]
-        self.write(m.start(1), b"\x00", "timingfix: 64 FPS limit (use the message loop's Sleep in every frame)")
-        self.write(m.start(2), b"\x01", "timingfix: ... Sleep(100) -> Sleep(1)")
-
+    # Where the 64 FPS come from: the five newer Asobo games do a Sleep(1) at the start of every frame. It
+    # lasts until the next step of the Windows timer, and there are 64 steps in a second.
+    #
     # binkw32.dll asks Windows for timer steps of 1 ms whenever it starts a thread, and mostly forgets to take
     # that back. From the first video on, Sleep(1) then really lasts 1 ms and the 64 FPS limit is gone. It now
     # asks for 16 ms, which is no finer than the normal 15.6 ms. The threads only wake up every 16 and 77 ms
