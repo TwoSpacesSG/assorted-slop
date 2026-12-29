@@ -9,10 +9,11 @@ Drag the game's EXE onto this file and choose the features, or use the command l
     python zouna_patcher.py "C:\Games\WALL-E\WALL-E.exe" [-f windowed,debug] [--check] [--restore] [-o new.exe]
 
 FEATURES (Enter = all except debug)
-    timingfix  Steady game speed at any frame rate, after long sessions and at every launch. Removes the
-               64 FPS cap (Garfield 2, CT Special Forces) and the wait in every frame (Ratatouille, WALL-E,
-               Up); use a frame rate limiter in these five games. The other five games load levels faster,
-               and the frame rate matters much less for it.
+    timingfix  A steady 64 FPS without a frame rate limiter, in all Asobo games. Ratatouille, WALL-E and Up
+               also need a change in binkw32.dll, which is patched along with the EXE if it is in the same
+               folder. No speed-up at very high frame rates or after long sessions. The Mummy, Sitting
+               Ducks and the Black Sheep games run at the same speed at every launch (starting takes 3 to
+               4 seconds longer) and load levels faster.
     systemfix  Fixes the freeze on exit in CT Special Forces (Steam), the crash when a save file can't be
                written in Ratatouille (Russian), and Sitting Ducks (US) staying open in the background when
                it is closed during a video.
@@ -30,7 +31,7 @@ FEATURES (Enter = all except debug)
                developer menu is a menu bar at the top of the window (Alt+Enter switches to a window).
                With windowed, the mouse pointer stays visible.
 
-Only existing bytes are changed. The original is kept as <name>.exe.original, and every run starts from it.
+Only existing bytes are changed. The originals are kept as <name>.original, and every run starts from them.
 Needs Python 3.8 or newer.
 """
 import argparse
@@ -45,6 +46,8 @@ DEFAULT = [x for x in FEATURES if x != "debug"]           # just pressing Enter
 
 OLD_ASOBO = ("The Mummy: The Animated Series", "Sitting Ducks")
 BLACK_SHEEP = ("Championsheep Rally", "The Ugly Duckling and Me", "Noddy Taxi")
+BINK_GAMES = ("Ratatouille", "WALL-E", "Up")              # these play their videos with binkw32.dll
+BINK = "Bink video library"
 
 # How each game is recognised: a text that only its EXE contains.
 SIGNS = [
@@ -53,7 +56,7 @@ SIGNS = [
     (b"Asobo Studio\\GARFIELD", "Garfield 2"), (b"CTFGameMgr_C", "CT Special Forces: Nemesis Strike"),
     (b"Asobo Studio\\The Mummy", "The Mummy: The Animated Series"), (b"DuckGameMgr_Z", "Sitting Ducks"),
     (b"CHAMPIONSHEEP", "Championsheep Rally"), (b"BREAKER_UGLYHAPPY", "The Ugly Duckling and Me"),
-    (b"NODDY_FX_MINIGAME_MAP", "Noddy Taxi"),
+    (b"NODDY_FX_MINIGAME_MAP", "Noddy Taxi"), (b"_BinkOpenDirectSound@4\0_BinkOpenMiles@4\0", BINK),
 ]
 
 
@@ -221,19 +224,50 @@ class Patcher:
 
     # ---- timingfix --------------------------------------------------------------------------
     def timingfix(self):
-        if self.game in OLD_ASOBO + BLACK_SHEEP:
+        g = self.game
+        if g == BINK:
+            self._bink_timer()
+            return
+        if g in OLD_ASOBO + BLACK_SHEEP:
             self._cpu_speed()
             self._load_speed()
-        else:
-            self._no_frame_wait()
-        if self.game == "CT Special Forces: Nemesis Strike":
+        if g in BLACK_SHEEP:                  # these have exact 64-bit frame times, but no wait to use
+            self.note("timingfix", "there is no 64 FPS limit for this game (in a window, the screen's refresh "
+                                   "rate is the limit)")
+            return
+        if g in OLD_ASOBO:
+            self._frame_limit()
+        if g == "CT Special Forces: Nemesis Strike":
             # The game clock uses timer mode 4 (time since Windows started); mode 5 is the same
             # counter measured from the game's start-up. (The 7 bytes in the middle are filler, which
             # differs in the Steam version.)
             m = find(self.exe, "game clock", "6A (04) E8 ?? ?? ?? ?? 59 C3 ?? ?? ?? ?? ?? ?? ?? E9 EB FF FF FF")[0]
             self.write(m.start(1), b"\x05", "timingfix: game clock counts from game start (timer mode 5)")
-        if self.game not in BLACK_SHEEP:      # these have exact 64-bit frame times
-            self._short_frames()
+        self._short_frames()
+
+    # Where the 64 FPS come from: Sleep(1) lasts until the next step of the Windows timer, and there are 64
+    # steps in a second. The five newer Asobo games do that at the start of every frame. Mummy and Sitting
+    # Ducks have a Sleep(100) at the end of their message loop, but only use it while Direct3D has lost the
+    # graphics card. The jump over it now goes to the next instruction, and it becomes Sleep(1).
+    def _frame_limit(self):
+        e, what = self.exe, "frame rate limit"
+        slot = struct.pack("<I", e.imported("Sleep") or 0).hex(" ").upper()
+        m = find(e, what, "85 F6 74 14 8D 54 24 10 52 FF D5 8D 44 24 10 50 FF 15 ?? ?? ?? ?? EB 11 "
+                          "A0 ?? ?? ?? ?? 84 C0 74 (08) 6A (64) FF 15 %s 8B 44 24 14" % slot)[0]
+        self.write(m.start(1), b"\x00", "timingfix: 64 FPS limit (use the message loop's Sleep in every frame)")
+        self.write(m.start(2), b"\x01", "timingfix: ... Sleep(100) -> Sleep(1)")
+
+    # binkw32.dll asks Windows for timer steps of 1 ms whenever it starts a thread, and mostly forgets to take
+    # that back. From the first video on, Sleep(1) then really lasts 1 ms and the 64 FPS limit is gone. It now
+    # asks for 16 ms, which is no finer than the normal 15.6 ms. The threads only wake up every 16 and 77 ms
+    # anyway, there is always 0.6 s of sound in reserve, and the clock is a different one.
+    def _bink_timer(self):
+        e, what = self.exe, "Bink timer"
+        lo, hi = (min(s["raw"] for s in e.sections), max(s["raw"] + s["rsize"] for s in e.sections))
+        for function, before, count in (("timeBeginPeriod", "89 43 08 ", 1), ("timeEndPeriod", "", 2)):
+            slot = struct.pack("<I", e.imported(function) or 0).hex(" ").upper()
+            for m in find(e, what, "6A (01) %sFF 15 %s" % (before, slot), expect=(count,), start=lo, end=hi):
+                self.write(m.start(1), b"\x10", "timingfix: videos don't switch off the 64 FPS limit (%s)" % function)
 
     # Mummy, Sitting Ducks, Black Sheep games: start-up waits until GetTickCount has gone up by 250 and
     # counts the CPU cycles. The tick count moves in steps of 15.625 ms and the wait starts somewhere inside
@@ -276,24 +310,6 @@ class Patcher:
         self.write(m.start(2), struct.pack("<I", 0x80000000 | (1 << shift) - 1), why)
         for k in (1, 2):
             self.write(n.start(k), struct.pack("<I", 2048 << shift), why)
-
-    # The message loop starts with Sleep(1) in every frame. That lasts one Windows timer step: 15.6 ms
-    # (64 FPS), or 1 ms while something in the process has asked for it with timeBeginPeriod(1). In
-    # Ratatouille, WALL-E and Up the Bink video DLL does that and mostly leaves it on, so there the wait
-    # is usually short; in Garfield 2 and CTSF, DirectShow only does it during a video. Sleep(0) only
-    # gives way to other threads that are ready to run.
-    # In the background the loop still does its own Sleep(100) (the 6A 64 part; both must call the same
-    # function), so an inactive game doesn't take a whole CPU core.
-    def _no_frame_wait(self):
-        m = find(self.exe, "frame wait",
-                 "83 EC 1C 53 55 56 57 6A (01) FF 15 (?? ?? ?? ??)",                       # Ratatouille, WALL-E, Up
-                 "90 90 90 90 90 90 6A (01) FF 15 (?? ?? ?? ??) E9 43 FF FF FF")[0]        # Garfield 2, CTSF
-        find(self.exe, "frame wait", "74 08 6A 64 FF 15 " + m.group(2).hex(" ").upper(),
-             start=m.start() - 0x80, end=m.end() + 0xC0)
-        self.write(m.start(1), b"\x00", "timingfix: no %s (Sleep(1) -> Sleep(0))" %
-                   ("64 FPS cap" if self.game in ("Garfield 2", "CT Special Forces: Nemesis Strike")
-                    else "wait in every frame"))
-        self.note("timingfix", "use a frame rate limiter, because physics can go wrong at high frame rates")
 
     # A frame shorter than 1/600 s (1/500 s in PAL mode) counts as 1/600 s; in Sitting Ducks only a frame
     # of 0 s is replaced, by 1/60 s. So the game runs too fast above that frame rate, and also once its
@@ -698,7 +714,7 @@ def patch(data, features, game=None):
     game = game or identify(data)
     p = Patcher(exe, game)
     p.chosen = features
-    for name in FEATURES:
+    for name in FEATURES if game != BINK else ["timingfix"]:
         if name in features:
             getattr(p, name)()
     return bytes(exe.d), p.log, p.notes
@@ -734,78 +750,131 @@ def parse_features(text):
     return chosen
 
 
+class Target:
+    """A file to patch, and its saved original."""
+    def __init__(self, path):
+        self.path, self.name = path, os.path.basename(path)
+        self.backup = path + BACKUP_SUFFIX
+        self.have_backup = os.path.isfile(self.backup)
+        self.current = self.source = read(path)
+        if self.have_backup:                # every run starts from the original
+            self.source = read(self.backup)
+        # The patcher leaves no mark in the file: a different saved original means it was patched.
+        self.patched = self.source != self.current
+
+    def save(self, result):
+        """Write the patched file, or put the original back if nothing is changed in it."""
+        if result == self.source:
+            self.restore()
+            return
+        if not self.have_backup:
+            write_safely(self.backup, self.source)
+        if result != self.current:
+            write_safely(self.path, result)
+
+    def restore(self):
+        if self.have_backup:
+            write_safely(self.path, self.source)
+            os.remove(self.backup)
+
+
+def show(log):
+    for off, old, new, why in log:
+        print("  0x%06X  %-12s -> %-12s %s" % (off, old.hex(" "), new.hex(" "), why))
+
+
 def run(args):
     path = os.path.abspath(args.exe)
     if not os.path.isfile(path):
         raise PatchError("file not found: %s" % path)
-    backup = path + BACKUP_SUFFIX
-    have_backup = os.path.isfile(backup)
+    main = Target(path)
+    Exe(main.source)                # complains early about Mac files and the like
+    game = identify(main.source)
+    dll = os.path.join(os.path.dirname(path), "binkw32.dll")
+    dll = Target(dll) if game in BINK_GAMES and os.path.isfile(dll) else None
+
     if args.restore:
-        if not have_backup:
-            raise PatchError("there is no %s next to the EXE, so there is nothing to undo." % os.path.basename(backup))
-        write_safely(path, read(backup))
-        os.remove(backup)
-        print("Restored the original EXE.")
+        saved = [t for t in (main, dll) if t and t.have_backup]
+        if not saved:
+            raise PatchError("there is no %s next to the file, so there is nothing to undo."
+                             % os.path.basename(main.backup))
+        for t in saved:
+            t.restore()
+            print("Restored the original %s." % t.name)
         return
 
-    current = read(path)
-    if have_backup and read(backup) != current:
-        # The patcher leaves no mark in the EXE: a different saved original means it was patched.
+    if main.patched:
         print("Already patched - starting again from the saved original.")
-        source = read(backup)
-    else:
-        source = current
-    Exe(source)                     # complains early about Mac files and the like
-    game = identify(source)
     print("Game:     " + game)
-    if args.features is None:
-        if sys.stdin and sys.stdin.isatty():
-            args.features = input("Features (%s, all; Enter = all except debug): "
-                                  % ", ".join(FEATURES))
-        else:
-            args.features = ""
-    features = parse_features(args.features)
+    if game == BINK:
+        features = ["timingfix"]
+    else:
+        if args.features is None:
+            if sys.stdin and sys.stdin.isatty():
+                args.features = input("Features (%s, all; Enter = all except debug): "
+                                      % ", ".join(FEATURES))
+            else:
+                args.features = ""
+        features = parse_features(args.features)
     print("Features: " + ", ".join(features))
 
-    result, log, notes = patch(source, features, game)
+    result, log, notes = patch(main.source, features, game)
+    dll_result, dll_log = dll.source if dll else None, []
+    if game in BINK_GAMES and "timingfix" in features:
+        if not dll:
+            notes.append("timingfix: there is no binkw32.dll next to the EXE. Patch it as well, or the 64 FPS "
+                         "limit ends with the first video")
+        elif args.output:
+            notes.append("timingfix: with -o, only the EXE is written. Patch binkw32.dll as well, or the 64 FPS "
+                         "limit ends with the first video")
+        else:
+            try:
+                dll_result, dll_log, _ = patch(dll.source, ["timingfix"], identify(dll.source))
+            except PatchError:
+                notes.append("timingfix: binkw32.dll is a version the patcher doesn't know, so it stays as it is. "
+                             "The 64 FPS limit ends with the first video")
     for n in notes:
         print(n if n[0] == " " else "  Note - " + n)
-    if not log:
-        if source is not current and not (args.check or args.output):
-            write_safely(path, source)
-            os.remove(backup)
-            print("\nNothing to patch for these features, so the original EXE is back in place.")
-        else:
-            print("\nNothing to change.")
-        return
-    print("Changes:")
-    for off, old, new, why in log:
-        print("  0x%06X  %-12s -> %-12s %s" % (off, old.hex(" "), new.hex(" "), why))
+    if log:
+        print("Changes:")
+        show(log)
+    if dll_log:
+        print("Changes in binkw32.dll:")
+        show(dll_log)
 
     if args.check:
-        print("\nCheck only: everything was found, nothing was written.")
+        print("\nCheck only: nothing was written.")
         return
     if args.output:
         out = os.path.abspath(args.output)
-        if out in (path, backup):
-            raise PatchError("the output must be a different file from the game's EXE and its backup.")
+        if out in (path, main.backup):
+            raise PatchError("the output must be a different file from the original and its backup.")
+        if not log:
+            print("\nNothing to change.")
+            return
         write_safely(out, result)
         print("\nWrote " + out)
         return
-    if source is current and not have_backup:
-        write_safely(backup, current)
-    write_safely(path, result)
-    print("\nDone. The original is saved as " + os.path.basename(backup))
+    if not log and not dll_log and not main.have_backup and not (dll and dll.have_backup):
+        print("\nNothing to change.")
+        return
+    if dll:
+        dll.save(dll_result)
+    main.save(result)
+    if log or dll_log:
+        print("\nDone. The originals are saved with %s at the end of the name." % BACKUP_SUFFIX)
+    else:
+        print("\nNothing to patch for these features, so the originals are back in place.")
 
 
 def main():
     ap = argparse.ArgumentParser(description="Patch Zouna engine games (Windows).")
-    ap.add_argument("exe", nargs="?", help="the game's EXE")
+    ap.add_argument("exe", nargs="?", help="the game's EXE (or binkw32.dll)")
     ap.add_argument("-f", "--features",
                     help="comma separated: %s, or all (asked if left out)" % ", ".join(FEATURES))
-    ap.add_argument("-o", "--output", help="write the patched EXE here instead of replacing it")
+    ap.add_argument("-o", "--output", help="write the patched file here instead of replacing it")
     ap.add_argument("--check", action="store_true", help="show what would change, write nothing")
-    ap.add_argument("--restore", action="store_true", help="put the original EXE back")
+    ap.add_argument("--restore", action="store_true", help="put the original files back")
     args = ap.parse_args()
     code = 0
     try:
