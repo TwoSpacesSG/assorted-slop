@@ -1,11 +1,35 @@
 ## Zouna Patcher
-This is a patcher for old games using Zouna game engine, because I was curious to see one that doesn't involve Frida or custom code. However, it currently does not support a vast amount of games compared to alternatives and has not been extensively tested.
+This is a patcher for old games using Zouna game engine, because I was curious to see one that doesn't involve process hooks or custom code. However, it currently does not support a vast amount of games compared to alternatives and has not been extensively tested.
 
 ### Options
-Each supported game (one of the several old Windows games by Asobo Studio or Black Sheep Studio released without copy protection) can be processed in one or several ways:
-* `timingfix` - enables the following fixes: Special Forces: Nemesis Strike should no longer rely on the clock since Windows startup (reducing "speed glitch" if Windows has been running for long); Sitting Ducks/The Mummy 2004/Championsheep Rally/The Ugly Duckling and Me/Noddy Taxi take longer to launch measuring their speed (which should drastically reduce their speed variance between launches), Sleep(1) call is removed in Nemesis Strike up to Up (improves performance, and in Nemesis Strike and Garfield 2 removes the inconsistently applied 64 FPS cap), all Asobo games no longer have a threshold above which they speed up (500 FPS in The Mummy 2004 and Garfield 2, 600 FPS in Nemesis Strike, Ratatouille, WALL-E and Up, and in regards to Sitting Ducks if the game is played at 60 FPS for 4.5 days then it speeds up after prolonged play) and they also no longer change their game speed if played for several days straight until a week in (e.g. Ratatouille did about 3 days in at 60 FPS).
-* `systemfix` - Sitting Ducks (US) no longer remains in the background in Task Manager if exited during the intro videos, Nemesis Strike (Steam) no longer freezes on exit, Ratatouille (RU) no longer crashes on invalid file reads (including saving into a read-only file), instead proceeding as it should.
-* `windowed` - enables the windowed mode without the developers' Popup Menu (this feature is not provided for Black Sheep games which already have a built-in Alt+Enter windowed hotkey, and in WALL-E and Up it only turns off the Popup Menu for the `-W` command line option). Instead, using the command `EnablePopupMenu 1` (by inserting it into a file such as `User.tsc`) will make it so that holding the Left Arrow Key (Nemesis Strike/Garfield 2) or the Escape key (Ratatouille/WALL-E/Up) pops up the console version of said menu. Additionally, the game now mutes on focus lost instead of pausing on focus lost (except for the VIDGMPL.bik attract mode video starting), and the cursor is hidden if `debug` is off.
-* `debug` - enables the debugging features only really accessible by editing the executable: WinConsole, WinPopupMenu (Asobo games), codes (WALL-E) and .TSC scripts without ciphering (Black Sheep games).
+Each supported game (one of the several old Windows games by Asobo Studio or Black Sheep Studio released without copy protection) can be patched in one or several ways. Each one is turned on by default except `debug`.
+
+`timingfix`:
+This feature enables various fixes and improvements to the games' timing.
+* Special Forces: Nemesis Strike should no longer rely on the clock since Windows startup (reducing "speed glitch" if Windows has been running for long)
+* Sitting Ducks/The Mummy 2004/Championsheep Rally/The Ugly Duckling and Me/Noddy Taxi take longer to launch measuring their speed (which should drastically reduce their speed variance between launches)
+* 64 FPS cap is applied in all Asobo games as opposed to only Nemesis Strike and Garfield 2 (for Ratatouille, WALL-E and Up this also requires patching the Bink library with the patcher)
+* all Asobo games no longer have a threshold above which they speed up (500 FPS in The Mummy 2004 and Garfield 2, 600 FPS in Nemesis Strike, Ratatouille, WALL-E and Up, and in regards to Sitting Ducks if the game is played at 60 FPS for 4.5 days then it speeds up after prolonged play) and they also no longer change their game speed if played for several days straight until about a week in (e.g. Ratatouille did about 3 days in at 60 FPS)
+* Sitting Ducks/The Mummy 2004/Championsheep Rally/The Ugly Duckling and Me/Noddy Taxi also load the data in larger chunks for faster loads.
+
+`systemfix`:
+This feature enables various application fixes.
+* Sitting Ducks (US) no longer remains in the background in Task Manager if exited during the intro videos
+* Nemesis Strike (Steam) no longer freezes on exit
+* Ratatouille (RU) no longer crashes on invalid file reads (including saving into a read-only file), instead proceeding as it should
+
+`windowed`:
+This feature enables the windowed mode without the developers' Popup Menu (this feature is not provided for Black Sheep games which already have a built-in Alt+Enter windowed hotkey, and in WALL-E and Up it only turns off the Popup Menu for the `-W` command line option). Instead, using the command `EnablePopupMenu 1` (by inserting it into a file such as `User.tsc`) will make it so that holding the Left Arrow Key (Nemesis Strike/Garfield 2) or the Escape key (Ratatouille/WALL-E/Up) pops up the console version of said menu.
+Additionally, the game now mutes on focus lost instead of pausing on focus lost (except for the attract mode video starting when focus is lost), and the cursor is hidden if `debug` is off.
+
+`widescreen`:
+This feature replaces the default resolutions in Sitting Ducks and The Mummy (2004) with widescreen resolutions from 1280x720 to 2560x1440.
+
+`debug`:
+This feature enables the debugging features only really accessible by editing the executable:
+* WinConsole (TSC command console)
+* WinPopupMenu (debug menu on the right mouse button or the menu bar)
+* Button codes (patching only required in WALL-E)
+* TSC scripts without ciphering (patching only required in Black Sheep games).
 
 Special thanks to Sabe and felipebread for prior research.
