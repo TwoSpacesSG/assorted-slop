@@ -3,19 +3,21 @@ r"""
 Zouna engine patcher for the Windows versions of these games:
   Asobo:        Ratatouille, WALL-E, Up, Garfield 2, CT Special Forces: Nemesis Strike,
                 The Mummy: The Animated Series, Sitting Ducks
-  Black Sheep:  Championsheep Rally, The Ugly Duckling and Me, Noddy Taxi
+  Black Sheep:  Championsheep Rally, The Ugly Duckling and Me, Noddy Taxi, The Magic Roundabout
 
 Drag the game's EXE onto this file and choose the features, or use the command line:
     python zouna_patcher.py "C:\Games\WALL-E\WALL-E.exe" [-f windowed,debug] [--check] [--restore] [-o new.exe]
+To patch only the video library of Ratatouille, WALL-E or Up (for the 64 FPS), do the same with binkw32.dll.
 
 FEATURES (Enter = all except debug)
-    timingfix  Asobo games: no speed-up at very high frame rates or after long sessions. Ratatouille, WALL-E
-               and Up: a steady 64 FPS, also after videos (needs a change in binkw32.dll, which is patched
-               along with the EXE if it is in the same folder). The Mummy, Sitting Ducks and the Black Sheep
-               games: the same speed at every launch (starting takes 3 to 4 seconds longer) and faster loading.
+    timingfix  Asobo games except Up: no speed-up at very high frame rates or after long sessions.
+               Ratatouille, WALL-E and Up: a steady 64 FPS, also after videos (needs a change in binkw32.dll,
+               which is patched along with the EXE if it is in the same folder; Up needs nothing else). The
+               Mummy, Sitting Ducks and the Black Sheep games: the same speed at every launch (starting takes
+               3 to 4 seconds longer) and faster loading.
     systemfix  Fixes the freeze on exit in CT Special Forces (Steam), the crash when a save file can't be
-               written in Ratatouille (Russian), and Sitting Ducks (US) staying open in the background when
-               it is closed during a video.
+               written in Ratatouille (Russian), and Sitting Ducks (US) and The Magic Roundabout staying
+               open in the background when their window is closed (Sitting Ducks: during a video).
     windowed   Asobo games only. Runs in a window (WALL-E and Up need -W on the command line), keeps
                running but silent without the focus, and hides the mouse pointer over the window. The
                gray developer menu replaces the right-click one; to use it, put 'EnablePopupMenu 1' in
@@ -27,7 +29,8 @@ FEATURES (Enter = all except debug)
                    1024x768 is now 1440x900       1600x1200 is now 2560x1440
     debug      Console window, right-click developer menu, cheat codes in WALL-E and Up (they also need
                'EnableDebugTools' in User.tsc). Black Sheep games: plain-text .tsc scripts, and the
-               developer menu is a menu bar at the top of the window (Alt+Enter switches to a window).
+               developer menu is a menu bar at the top of the window (Alt+Enter switches to a window;
+               in The Magic Roundabout, take SetFullScreen out of the startup script).
                With windowed, the mouse pointer stays visible.
 
 Only existing bytes are changed. The originals are kept as <name>.original, and every run starts from them.
@@ -44,7 +47,7 @@ FEATURES = ["timingfix", "systemfix", "windowed", "widescreen", "debug"]
 DEFAULT = [x for x in FEATURES if x != "debug"]           # just pressing Enter
 
 OLD_ASOBO = ("The Mummy: The Animated Series", "Sitting Ducks")
-BLACK_SHEEP = ("Championsheep Rally", "The Ugly Duckling and Me", "Noddy Taxi")
+BLACK_SHEEP = ("Championsheep Rally", "The Ugly Duckling and Me", "Noddy Taxi", "The Magic Roundabout")
 BINK_GAMES = ("Ratatouille", "WALL-E", "Up")              # these play their videos with binkw32.dll
 BINK = "Bink video library"
 
@@ -55,7 +58,8 @@ SIGNS = [
     (b"Asobo Studio\\GARFIELD", "Garfield 2"), (b"CTFGameMgr_C", "CT Special Forces: Nemesis Strike"),
     (b"Asobo Studio\\The Mummy", "The Mummy: The Animated Series"), (b"DuckGameMgr_Z", "Sitting Ducks"),
     (b"CHAMPIONSHEEP", "Championsheep Rally"), (b"BREAKER_UGLYHAPPY", "The Ugly Duckling and Me"),
-    (b"NODDY_FX_MINIGAME_MAP", "Noddy Taxi"), (b"_BinkOpenDirectSound@4\0_BinkOpenMiles@4\0", BINK),
+    (b"NODDY_FX_MINIGAME_MAP", "Noddy Taxi"), (b"LOGOROUNDABOUT_JAPANESE", "The Magic Roundabout"),
+    (b"_BinkOpenDirectSound@4\0_BinkOpenMiles@4\0", BINK),
 ]
 
 
@@ -231,8 +235,9 @@ class Patcher:
             self._cpu_speed()
             self._load_speed()
         if g in BLACK_SHEEP:                  # these have exact 64-bit frame times
-            self.note("timingfix", "there is no 64 FPS limit for this game (in a window, the screen's refresh "
-                                   "rate is the limit)")
+            where = "in full screen" if g == "The Magic Roundabout" else "in a window"
+            self.note("timingfix", "there is no 64 FPS limit for this game (%s, the screen's refresh rate is "
+                                   "the limit)" % where)
             return
         if g in OLD_ASOBO:
             self.note("timingfix", "there is no 64 FPS limit for this game")
@@ -242,7 +247,8 @@ class Patcher:
             # differs in the Steam version.)
             m = find(self.exe, "game clock", "6A (04) E8 ?? ?? ?? ?? 59 C3 ?? ?? ?? ?? ?? ?? ?? E9 EB FF FF FF")[0]
             self.write(m.start(1), b"\x05", "timingfix: game clock counts from game start (timer mode 5)")
-        self._short_frames()
+        if g != "Up":                         # its clock stays exact, and it runs at 64 FPS
+            self._short_frames()
 
     # Where the 64 FPS come from: the five newer Asobo games do a Sleep(1) at the start of every frame. It
     # lasts until the next step of the Windows timer, and there are 64 steps in a second.
@@ -271,31 +277,38 @@ class Patcher:
             wait, factor, new = 3000, m.start(2), e.constant("<d", 3.0, what)             # 0% to +0.52%
             why = "timingfix: ... and divide 3 s by the cycles"
         else:
-            # cycles per second = cycles (in units of 65536) * 65536 * 4.0: multiply by 0.24 instead of 4.0
-            m = find(e, what, "81 C6 (FA 00 00 00) FF D7 3B C6 72 FA 0F 31")[0]
-            four = [x for x in pattern("D8 0D (?? ?? ?? ??)").finditer(e.d, m.end(), m.end() + 0x60)
-                    if e.number("<f", u32(x.group(1))) == 4.0]
+            # cycles per second = cycles (in units of 65536) * 65536 * 4.0: multiply by 0.24 or 0.25 instead
+            m = find(e, what, "81 C6 (FA 00 00 00) FF D7 3B C6 72 FA 0F 31",
+                              "81 C6 (FA 00 00 00) 8D A4 24 00 00 00 00 FF D7 3B C6 72 FA 0F 31")[0]
+            code, fmt, wait, times = "D8 0D", "<f", 4164, 0.24            # -0.13% to +0.25%
+            if self.game == "The Magic Roundabout":                       # has no 0.24, and uses doubles
+                code, fmt, wait, times = "DD 05", "<d", 4000, 0.25        # 0% to +0.39%
+            four = [x for x in pattern(code + " (?? ?? ?? ??)").finditer(e.d, m.end(), m.end() + 0x60)
+                    if e.number(fmt, u32(x.group(1))) == 4.0]
             if not four:
                 raise PatchError("could not find the code for '%s'." % what)
-            wait, factor, new = 4164, four[0].start(1), e.constant("<f", 0.24, what)      # -0.13% to +0.25%
-            why = "timingfix: ... and multiply by 0.24 instead of 4"
+            factor, new = four[0].start(1), e.constant(fmt, times, what)
+            why = "timingfix: ... and multiply by %g instead of 4" % times
         self.write(m.start(1), struct.pack("<I", wait), "timingfix: measure the CPU speed for %d ms" % wait)
         self.write(factor, struct.pack("<I", new), why)
 
     # Mummy, Sitting Ducks, Black Sheep games: a level file is a row of blocks, and one is read in pieces of
-    # 32 KB (Mummy 128 KB), one piece per frame. A piece becomes 1 MB. The blocks are up to 1 MB, or 3 MB in
-    # Ugly Duckling and Noddy. The game never reads more than one block at once, and its buffer always holds a
-    # whole block. Sizes are counted in sectors of 2 KB: pieces = sectors >> shift, rest = sectors & mask, so a
-    # piece must be a power of two. (The mask has the sign bit; sectors are never negative, so the code for
-    # that case doesn't matter.)
+    # 32 KB (Mummy 128 KB), one piece per frame. A piece becomes 1 MB, or more in the games of PIECES. The
+    # blocks are up to 1 MB, or 3 MB in Ugly Duckling and Noddy (Magic Roundabout: not checked). The game never
+    # reads more than one block at once, and its buffer always holds a whole block. Sizes are counted in
+    # sectors of 2 KB: pieces = sectors >> shift, rest = sectors & mask, so a piece must be a power of two.
+    # (The mask has the sign bit; sectors are never negative, so the code for that case doesn't matter.)
+    PIECES = {"The Ugly Duckling and Me": 2, "Noddy Taxi": 2, "The Magic Roundabout": 4}      # in MB
+
     def _load_speed(self):
-        e, what, shift = self.exe, "level loading", 9
+        e, what, size = self.exe, "level loading", self.PIECES.get(self.game, 1)
+        shift = {1: 9, 2: 10, 4: 11}[size]
         m = find(e, what, "8B C6 99 83 E2 ?? 03 C2 C1 F8 (??) 81 E6 (?? ?? ?? 80) 89 81 ?? ?? ?? ?? 79 05 4E 83 CE")[0]
         n = find(e, what, "68 (?? ?? ?? 00) 6A 01 51 E8 ?? ?? ?? ?? 83 C4 10 3D (?? ?? ?? 00) [75|0F 85]")[0]
         old = m.group(1)[0]
         if u32(m.group(2)) != 0x80000000 | (1 << old) - 1 or {u32(g) for g in n.groups()} != {2048 << old}:
             raise PatchError("could not find the code for '%s'." % what)
-        why = "timingfix: read level files in pieces of 1 MB per frame instead of %d KB" % (2 << old)
+        why = "timingfix: read level files in pieces of %d MB per frame instead of %d KB" % (size, 2 << old)
         self.write(m.start(1), bytes([shift]), why)
         self.write(m.start(2), struct.pack("<I", 0x80000000 | (1 << shift) - 1), why)
         for k in (1, 2):
@@ -312,7 +325,7 @@ class Patcher:
                               "8B 44 24 04 89 86 B0 03 00 00 5E 59 C3")[0]
             self._shortest([(m.start(1), "<f")], "1/60 s for a frame of 0 s")
             return
-        flags = re.search(rb"PATCH_FLAGS_([pP])_", e.d)       # Ratatouille, WALL-E, Up: P = PAL mode
+        flags = re.search(rb"PATCH_FLAGS_([pP])_", e.d)       # Ratatouille, WALL-E: P = PAL mode
         pal = flags.group(1) == b"P" if flags else g in ("Garfield 2", "The Mummy: The Animated Series")
         if flags and pal:
             self.note("timingfix", "this is a PAL version, which the patcher doesn't know: the speed-up at "
@@ -320,8 +333,8 @@ class Patcher:
             return
         limit = 1 / 500 if pal else 1 / 600
         places = []
-        if g in ("WALL-E", "Up"):             # the same check twice: in the main loop and in a function
-            for m in find(e, what, "D9 05 (?? ?? ?? ??) EB [BE|C0|EA]", expect=range(2, 100)):
+        if g == "WALL-E":                     # the same check twice: in the main loop and in a function
+            for m in find(e, what, "D9 05 (?? ?? ?? ??) EB [BE|EA]", expect=range(2, 100)):
                 if e.is_number("<f", u32(m.group(1)), limit):
                     places.append((m.start(1), "<f"))
         else:                                 # compare with the limit, then load it
@@ -348,6 +361,8 @@ class Patcher:
             self._failed_save()
         elif self.game == "Sitting Ducks":
             self._lost_quit()
+        elif self.game == "The Magic Roundabout":
+            self._lost_close()
         else:
             self.note("systemfix", "nothing to fix in this game")
 
@@ -392,6 +407,27 @@ class Patcher:
             find(e, what, "E8 ?? ?? ?? ?? E8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 53 E8 ?? ?? ?? ?? 8B C7 2B C3 74")
             self.note("systemfix", "this version always ends when its window is closed")
 
+    # Closing the window with its X posts a quit message and takes the focus away, which clears "active". The
+    # message loops then wait with GetMessage, don't notice that it returned the quit message, and wait
+    # forever for another one. "Window destroyed" posts a second quit message; it now goes to the code for
+    # "window restored" instead, at the point where that sets "active", so the loops see the first one.
+    def _lost_close(self):
+        e, what = self.exe, "window closed"
+        table, active = self._window_messages(what)
+        entry = e.off(table) + 4                                                          # message 2: destroyed
+        quit_code = e.off(u32(e.d[entry:entry + 4]))
+        if e.d[quit_code:quit_code + 8] != b"\x6A\x00\xFF\x15" + struct.pack("<I", e.imported("PostQuitMessage") or 0):
+            raise PatchError("could not find the code for '%s'." % what)
+        self.write(entry, struct.pack("<I", e.va(active)), "systemfix: closing the window always ends the game")
+
+    # The Magic Roundabout: the table of messages 1 to 8 in the window procedure (address), and the place in
+    # "window restored" that sets "active" (file offset).
+    def _window_messages(self, what):
+        m = find(self.exe, what, "8D 46 FF 83 F8 07 77 ?? FF 24 85 (?? ?? ?? ??)")[0]
+        a = find(self.exe, what, "83 FB 04 74 ?? 83 FB 01 74 ?? 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? (C6 05 ?? ?? ?? ?? 01) EB",
+                 start=m.end(), end=m.end() + 0x80)[0]
+        return u32(m.group(1)), a.start(1)
+
     # ---- windowed ---------------------------------------------------------------------------
     # The Direct3D setup ORs 1 ("full screen") into the option flags and sets params.Windowed = FALSE.
     # One byte each: the OR gets a register that adds nothing, and the store gets one that holds 1.
@@ -399,7 +435,8 @@ class Patcher:
     def windowed(self):
         g = self.game
         if g in BLACK_SHEEP:
-            self.note("windowed", "not changed - use the startup script or Alt+Enter")
+            self.note("windowed", "not changed - use the startup script" +
+                      ("" if g == "The Magic Roundabout" else " or Alt+Enter"))
             return
         if g in ("WALL-E", "Up"):
             self.note("windowed", "start the game with -W for a window")
@@ -599,6 +636,8 @@ class Patcher:
         if self.game in BLACK_SHEEP:
             self._scripts()
             self._menu_bar()
+            if self.game == "The Magic Roundabout":
+                self._console_focus()
             return
         # In full screen the right-click menu is blocked. Not needed if 'windowed' forces a window;
         # WALL-E and Up still start in full screen unless they get -W.
@@ -672,14 +711,23 @@ class Patcher:
             raise PatchError("could not find the code for 'window class'.")
         self.write(m[0].start(2), struct.pack("<I", 117), "debug: developer menu as a menu bar (menu resource 117)")
 
+    # The Magic Roundabout pauses when its window isn't the active one, also while the console window is, and
+    # only goes on when the user comes back from another program. "Window became active" now also goes to the
+    # place that sets "active" (only the distance of a jump changes), so a click on the game is enough.
+    def _console_focus(self):
+        what = "window activated"
+        m = find(self.exe, what, "66 85 DB 75 (??) 6A 00 FF 15 ?? ?? ?? ?? C6 05 ?? ?? ?? ?? 01 C6 05 ?? ?? ?? ?? 00")[0]
+        distance = self._window_messages(what)[1] - m.end(1)
+        if not 0 < distance < 0x80:
+            raise PatchError("could not find the code for '%s'." % what)
+        self.write(m.start(1), bytes([distance]), "debug: a click on the game resumes it after using the console window")
+
     def _gameflag_clear(self, bit, what, why, test):
         e = self.exe
         found = []
-        for x in find(e, "GameFlag", "C7 05 (?? ?? ?? ??) (?? ?? ?? 00) C3", expect=range(1, 50)):
+        for x in find(e, "GameFlag", "C7 05 (?? ?? ?? ??) (?? ?? ?? [00|01]) C3", expect=range(1, 50)):
             gf = x.group(1).hex(" ").upper()
-            n = len(list(pattern("F7 05 %s 00 00 04 00" % gf).finditer(e.d))) + \
-                len(list(pattern("A1 %s 83 C4 08 A9 00 00 04 00" % gf).finditer(e.d)))
-            if n == 2:
+            if len(list(pattern("F7 05 %s 00 00 04 00" % gf).finditer(e.d))) == 1:       # a script loader
                 found.append(x)
         if len(found) != 1:
             raise PatchError("could not find the GameFlag start value (%d matches)." % len(found))
@@ -809,20 +857,23 @@ def run(args):
     print("Features: " + ", ".join(features))
 
     result, log, notes = patch(main.source, features, game)
-    dll_result, dll_log = dll.source if dll else None, []
+    dll_result, dll_log = None, []           # None: binkw32.dll stays as it is
     if game in BINK_GAMES and "timingfix" in features:
         if not dll:
             notes.append("timingfix: there is no binkw32.dll next to the EXE. Patch it as well, or the 64 FPS "
                          "limit ends with the first video")
         elif args.output:
-            notes.append("timingfix: with -o, only the EXE is written. Patch binkw32.dll as well, or the 64 FPS "
-                         "limit ends with the first video")
+            if not dll.patched:
+                notes.append("timingfix: with -o, only the EXE is written. Patch binkw32.dll as well, or the 64 "
+                             "FPS limit ends with the first video")
         else:
             try:
                 dll_result, dll_log, _ = patch(dll.source, ["timingfix"], identify(dll.source))
             except PatchError:
                 notes.append("timingfix: binkw32.dll is a version the patcher doesn't know, so it stays as it is. "
                              "The 64 FPS limit ends with the first video")
+    elif dll and dll.patched:
+        notes.append("binkw32.dll stays patched. To undo that, run the patcher on it with --restore")
     for n in notes:
         print(n if n[0] == " " else "  Note - " + n)
     if log:
@@ -845,10 +896,10 @@ def run(args):
         write_safely(out, result)
         print("\nWrote " + out)
         return
-    if not log and not dll_log and not main.have_backup and not (dll and dll.have_backup):
+    if not log and not dll_log and not main.have_backup:
         print("\nNothing to change.")
         return
-    if dll:
+    if dll_result:
         dll.save(dll_result)
     main.save(result)
     if log or dll_log:
@@ -859,7 +910,7 @@ def run(args):
 
 def main():
     ap = argparse.ArgumentParser(description="Patch Zouna engine games (Windows).")
-    ap.add_argument("exe", nargs="?", help="the game's EXE (or binkw32.dll)")
+    ap.add_argument("exe", nargs="?", help="the game's EXE, or binkw32.dll to patch only that")
     ap.add_argument("-f", "--features",
                     help="comma separated: %s, or all (asked if left out)" % ", ".join(FEATURES))
     ap.add_argument("-o", "--output", help="write the patched file here instead of replacing it")
