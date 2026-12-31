@@ -7,16 +7,17 @@ Each supported game (one of the several old Windows games by Asobo Studio or Bla
 `timingfix`:
 This feature enables various fixes and improvements to the games' timing.
 * Special Forces: Nemesis Strike should no longer rely on the clock since Windows startup (reducing "speed glitch" if Windows has been running for long)
-* Sitting Ducks/The Mummy 2004/Championsheep Rally/The Ugly Duckling and Me/Noddy Taxi take 3-4 seconds at startup as opposed to 0.25 seconds to launch measuring the CPU speed (which should drastically reduce their speed variance between launches)
+* Sitting Ducks/The Mummy 2004/Championsheep Rally/The Ugly Duckling and Me/Noddy Taxi/The Magic Roundabout take 3-4 seconds at startup as opposed to 0.25 seconds to launch measuring the CPU speed (which should drastically reduce their speed variance between launches - in an hour or play, the difference will be 19 seconds at most instead of 4 minutes at most)
 * 64 FPS cap is applied in Ratatouille, WALL-E and Up in addition to Nemesis Strike and Garfield 2 (this also requires patching the Bink library with the patcher)
-* All Asobo games no longer have a threshold above which they speed up (500 FPS in The Mummy 2004, and in regards to Sitting Ducks if the game is played at 60 FPS for 4.5 days then it speeds up after prolonged play) and they also no longer change their game speed if played for several days straight until about a week in (e.g. Ratatouille did about 3 days in at 60 FPS)
-* Sitting Ducks/The Mummy 2004/Championsheep Rally/The Ugly Duckling and Me/Noddy Taxi also load the data in 1 MB chunks (as opposed to 32 KB or 128 KB) for faster loads.
+* All Asobo games no longer have a frame rate threshold above which they speed up (500 FPS in The Mummy 2004, and in regards to Sitting Ducks if the game is played at 60 FPS for 4.5 days then it speeds up after prolonged play) and they also no longer change their game speed if played for several days straight until about a week in (e.g. Ratatouille did about 3 days in at 60 FPS)
+* Sitting Ducks/The Mummy 2004/Championsheep Rally also load the data in 1 MB chunks (as opposed to 32 KB or 128 KB) for faster loads. The Ugly Duckling and Me/Noddy Taxi use 2 MB chunks, and The Magic Roundabout uses 4 MB chunks
 
 `systemfix`:
 This feature enables various application fixes.
 * Sitting Ducks (US) no longer remains in the background in Task Manager if exited during the intro videos
 * Nemesis Strike (Steam) no longer freezes on exit
 * Ratatouille (RU) no longer crashes on invalid file reads (including saving into a read-only file), instead proceeding as it should
+* The Magic Roundabout (EU) no longer remains in the background in Task Manager if exited in windowed mode
 
 `windowed`:
 This feature enables the windowed mode without the developers' Popup Menu (this feature is not provided for Black Sheep games which already have a built-in Alt+Enter windowed hotkey, and in WALL-E and Up it only turns off the Popup Menu for the `-W` command line option). Instead, using the command `EnablePopupMenu 1` (by inserting it into a file such as `User.tsc`) will make it so that holding the Left Arrow Key (Nemesis Strike/Garfield 2) or the Escape key (Ratatouille/WALL-E/Up) pops up the console version of said menu.
@@ -30,6 +31,6 @@ This feature enables the debugging features only really accessible by editing th
 * WinConsole (TSC command console)
 * WinPopupMenu (debug menu on the right mouse button or the menu bar)
 * Button codes (patching only required in WALL-E)
-* TSC scripts without ciphering (patching only required in Black Sheep games).
+* TSC scripts without ciphering (patching only required in Black Sheep games)
 
 Special thanks to Sabe, felipebread and SansForSSBU (Joseph T.) for prior research.
