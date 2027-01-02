@@ -4,6 +4,8 @@ Zouna engine patcher for the Windows versions of these games:
   Asobo:        Ratatouille, WALL-E, Up, Garfield 2, CT Special Forces: Nemesis Strike,
                 The Mummy: The Animated Series, Sitting Ducks
   Black Sheep:  Championsheep Rally, The Ugly Duckling and Me, Noddy Taxi, The Magic Roundabout
+  64-bit Asobo: Rush: A Disney-Pixar Adventure, A Plague Tale: Innocence, A Plague Tale: Requiem,
+                Resonance: A Plague Tale Legacy (only debug changes these)
 
 Drag the game's EXE onto this file and choose the features, or use the command line:
     python zouna_patcher.py "C:\Games\WALL-E\WALL-E.exe" [-f windowed,debug] [--check] [--restore] [-o new.exe]
@@ -14,7 +16,12 @@ FEATURES (Enter = all except debug)
                Ratatouille, WALL-E and Up: a steady 64 FPS, also after videos (needs a change in binkw32.dll,
                which is patched along with the EXE if it is in the same folder; Up needs nothing else). The
                Mummy, Sitting Ducks and the Black Sheep games: the same speed at every launch (starting takes
-               3 to 4 seconds longer) and faster loading.
+               3 to 4 seconds longer).
+    enhance    Ratatouille and Garfield 2: trilinear filtering, which was broken. Ratatouille, WALL-E and Up:
+               real anisotropic filtering (choose Anisotropic in the settings; the level doesn't matter).
+               Garfield 2: the same, but it needs 'SetTExtureFiltering 2' in User.tsc.
+               The Mummy, Sitting Ducks, Championsheep Rally and Ugly Duckling: sharper shadows of moving
+               characters and objects. The Mummy, Sitting Ducks and the Black Sheep games: faster loading.
     systemfix  Fixes the freeze on exit in CT Special Forces (Steam), the crash when a save file can't be
                written in Ratatouille (Russian), and Sitting Ducks (US) and The Magic Roundabout staying
                open in the background when their window is closed (Sitting Ducks: during a video).
@@ -32,6 +39,7 @@ FEATURES (Enter = all except debug)
                developer menu is a menu bar at the top of the window (Alt+Enter switches to a window;
                in The Magic Roundabout, take SetFullScreen out of the startup script).
                With windowed, the mouse pointer stays visible.
+               64-bit games: console window; in Rush also the cheat codes (with 'EnableDebugTools').
 
 Only existing bytes are changed. The originals are kept as <name>.original, and every run starts from them.
 Needs Python 3.8 or newer.
@@ -43,11 +51,13 @@ import struct
 import sys
 
 BACKUP_SUFFIX = ".original"
-FEATURES = ["timingfix", "systemfix", "windowed", "widescreen", "debug"]
+FEATURES = ["timingfix", "enhance", "systemfix", "windowed", "widescreen", "debug"]
 DEFAULT = [x for x in FEATURES if x != "debug"]           # just pressing Enter
 
 OLD_ASOBO = ("The Mummy: The Animated Series", "Sitting Ducks")
 BLACK_SHEEP = ("Championsheep Rally", "The Ugly Duckling and Me", "Noddy Taxi", "The Magic Roundabout")
+NEW_ASOBO = ("Rush: A Disney-Pixar Adventure", "A Plague Tale: Innocence", "A Plague Tale: Requiem",
+             "Resonance: A Plague Tale Legacy")           # 64-bit
 BINK_GAMES = ("Ratatouille", "WALL-E", "Up")              # these play their videos with binkw32.dll
 BINK = "Bink video library"
 
@@ -59,6 +69,8 @@ SIGNS = [
     (b"Asobo Studio\\The Mummy", "The Mummy: The Animated Series"), (b"DuckGameMgr_Z", "Sitting Ducks"),
     (b"CHAMPIONSHEEP", "Championsheep Rally"), (b"BREAKER_UGLYHAPPY", "The Ugly Duckling and Me"),
     (b"NODDY_FX_MINIGAME_MAP", "Noddy Taxi"), (b"LOGOROUNDABOUT_JAPANESE", "The Magic Roundabout"),
+    (b"Rushx64_TNLSUB.pdb", NEW_ASOBO[0]), (b"ThePlaguex64_PCSUB.pdb", NEW_ASOBO[1]),
+    (b"APT2_Steam.x64.Submission.pdb", NEW_ASOBO[2]), (b"Byzance_Steam.x64.Submission.pdb", NEW_ASOBO[3]),
     (b"_BinkOpenDirectSound@4\0_BinkOpenMiles@4\0", BINK),
 ]
 
@@ -76,11 +88,15 @@ class Exe:
             raise PatchError("this is not a Windows EXE file. (The .x86 and .ppc files are the Mac versions; "
                              "this patcher only handles the Windows ones.)")
         self.pe = self._u32(0x3C)
-        if self.d[self.pe:self.pe + 4] != b"PE\0\0" or self._u16(self.pe + 4) != 0x14C:
-            raise PatchError("this is not a 32-bit Windows program.")
+        machine = self._u16(self.pe + 4)
+        if self.d[self.pe:self.pe + 4] != b"PE\0\0" or machine not in (0x14C, 0x8664):
+            raise PatchError("this is not a Windows program for PCs.")
         count = self._u16(self.pe + 6)
         self.opt = self.pe + 24
-        self.base = self._u32(self.opt + 28)
+        if machine == 0x8664:                                 # 64-bit
+            self.base, self.dirs = struct.unpack_from("<Q", self.d, self.opt + 24)[0], self.opt + 112
+        else:
+            self.base, self.dirs = self._u32(self.opt + 28), self.opt + 96
         self.sections = []
         table = self.opt + self._u16(self.pe + 20)
         for i in range(count):
@@ -117,7 +133,7 @@ class Exe:
 
     def resource(self, rtype, rid):
         """File offset and size of the first language version of a numbered resource, or None."""
-        rva = self._u32(self.opt + 96 + 16)
+        rva = self._u32(self.dirs + 16)
         if not rva:
             return None
         root = self.off(self.base + rva)
@@ -140,7 +156,7 @@ class Exe:
 
     def imported(self, function):
         """Address of the slot through which the game calls this Windows function, or None."""
-        rva = self._u32(self.opt + 96 + 8)
+        rva = self._u32(self.dirs + 8)
         while rva and self._u32(self.off(self.base + rva) + 12):
             d = self.off(self.base + rva)
             names, slots = self._u32(d) or self._u32(d + 16), self._u32(d + 16)
@@ -233,7 +249,6 @@ class Patcher:
             return
         if g in OLD_ASOBO + BLACK_SHEEP:
             self._cpu_speed()
-            self._load_speed()
         if g in BLACK_SHEEP:                  # these have exact 64-bit frame times
             where = "in full screen" if g == "The Magic Roundabout" else "in a window"
             self.note("timingfix", "there is no 64 FPS limit for this game (%s, the screen's refresh rate is "
@@ -292,28 +307,6 @@ class Patcher:
         self.write(m.start(1), struct.pack("<I", wait), "timingfix: measure the CPU speed for %d ms" % wait)
         self.write(factor, struct.pack("<I", new), why)
 
-    # Mummy, Sitting Ducks, Black Sheep games: a level file is a row of blocks, and one is read in pieces of
-    # 32 KB (Mummy 128 KB), one piece per frame. A piece becomes 1 MB, or more in the games of PIECES. The
-    # blocks are up to 1 MB, or 3 MB in Ugly Duckling and Noddy (Magic Roundabout: not checked). The game never
-    # reads more than one block at once, and its buffer always holds a whole block. Sizes are counted in
-    # sectors of 2 KB: pieces = sectors >> shift, rest = sectors & mask, so a piece must be a power of two.
-    # (The mask has the sign bit; sectors are never negative, so the code for that case doesn't matter.)
-    PIECES = {"The Ugly Duckling and Me": 2, "Noddy Taxi": 2, "The Magic Roundabout": 4}      # in MB
-
-    def _load_speed(self):
-        e, what, size = self.exe, "level loading", self.PIECES.get(self.game, 1)
-        shift = {1: 9, 2: 10, 4: 11}[size]
-        m = find(e, what, "8B C6 99 83 E2 ?? 03 C2 C1 F8 (??) 81 E6 (?? ?? ?? 80) 89 81 ?? ?? ?? ?? 79 05 4E 83 CE")[0]
-        n = find(e, what, "68 (?? ?? ?? 00) 6A 01 51 E8 ?? ?? ?? ?? 83 C4 10 3D (?? ?? ?? 00) [75|0F 85]")[0]
-        old = m.group(1)[0]
-        if u32(m.group(2)) != 0x80000000 | (1 << old) - 1 or {u32(g) for g in n.groups()} != {2048 << old}:
-            raise PatchError("could not find the code for '%s'." % what)
-        why = "timingfix: read level files in pieces of %d MB per frame instead of %d KB" % (size, 2 << old)
-        self.write(m.start(1), bytes([shift]), why)
-        self.write(m.start(2), struct.pack("<I", 0x80000000 | (1 << shift) - 1), why)
-        for k in (1, 2):
-            self.write(n.start(k), struct.pack("<I", 2048 << shift), why)
-
     # A frame shorter than 1/600 s (1/500 s in PAL mode) counts as 1/600 s; in Sitting Ducks only a frame
     # of 0 s is replaced, by 1/60 s. So the game runs too fast above that frame rate, and also once its
     # clock (24 bits of precision) has become so coarse that many frames seem to take 0 s. The limit
@@ -352,6 +345,87 @@ class Patcher:
         for off, fmt in places:
             self.write(off, struct.pack("<I", self.exe.constant(fmt, tiny, "shortest frame")),
                        "timingfix: shortest frame 0.0001 s instead of " + old)
+
+    # ---- enhance ----------------------------------------------------------------------------
+    def enhance(self):
+        g = self.game
+        if g in OLD_ASOBO + BLACK_SHEEP:
+            self._load_speed()
+        if g in OLD_ASOBO + ("Championsheep Rally", "The Ugly Duckling and Me"):
+            self._shadows()
+        if g in ("Ratatouille", "Garfield 2"):
+            self._trilinear()
+        if g in BINK_GAMES + ("Garfield 2",):
+            self._anisotropy()
+        if g == "CT Special Forces: Nemesis Strike":
+            self.note("enhance", "nothing to change in this game")
+
+    # Distant surfaces use smaller versions of their textures. These games always switch hard from one version
+    # to the next (filter 1, "point"), also with the trilinear setting. Now they blend (2, "linear").
+    def _trilinear(self):
+        m = find(self.exe, "trilinear filtering", "6A (01) 6A 07 57 50 FF")[0]
+        self.write(m.start(1), b"\x02", "enhance: trilinear filtering (blend between texture sizes)")
+
+    # The "Anisotropic" setting switches the filter on, but leaves its strength at 1, which is the same as off.
+    def _anisotropy(self):
+        e, what = self.exe, "anisotropic filtering"
+        if self.game in ("Ratatouille", "Garfield 2"):        # a fixed 1
+            m = find(e, what, "6A (01) 6A 0A 57 50 FF")[0]
+            self.write(m.start(1), b"\x10", "enhance: anisotropic filtering 16x instead of 1x")
+        else:
+            # A field that starts as 1. What the graphics card can do (D3DCAPS9) is stored in the same object;
+            # the strength is now read from its MaxAnisotropy: only the field's address changes.
+            m = find(e, what, "8B 86 (?? ?? 00 00) 39 47 2C 74")[0]
+            caps = find(e, what, "8D B7 (?? ?? 00 00) 56 6A 01 53 50 [8B 42 38|C7 44 24]")[0]
+            self.write(m.start(1), struct.pack("<I", u32(caps.group(1)) + 0x6C),
+                       "enhance: anisotropic filtering with the card's maximum (usually 16x) instead of 1x")
+        if self.game == "Garfield 2":                         # has no setting for it
+            self.note("enhance", "for anisotropic filtering, put 'SetTExtureFiltering 2' in User.tsc")
+        else:
+            self.note("enhance", "choose Anisotropic in the game's settings. The level doesn't matter")
+
+    # A shadow is drawn into a picture of 128 x 128 pixels first, which is then laid over the ground. It
+    # becomes 256 x 256. The size has to change in every place that uses it.
+    def _shadows(self):
+        e, what, size, places = self.exe, "shadow size", "68 (80 00 00 00) 68 (80 00 00 00) ", []
+        if self.game in OLD_ASOBO:
+            # The area of the picture that is drawn (all but a border of one pixel), and the picture itself.
+            area = find(e, what, "6A 00 68 00 00 80 3F BF 01 00 00 00 8B ?? 6A 00 57 6A 00 6A 00 50 FF ?? AC 00 00 00 "
+                                 "B8 (7E 00 00 00)")[0]
+            self.write(area.start(1), struct.pack("<I", 254), "enhance: shadow pictures 256 pixels wide (254 drawn)")
+            places = find(e, what, "6A 0C " + size + "8B CF 8B F0 E8", start=area.end(), end=area.end() + 0x800)
+        else:
+            # The memory for the picture, its description, and the area that is drawn. Noddy Taxi and The
+            # Magic Roundabout have the same code with 256.
+            for text in ("6A 01 50 " + size + "C6 44 24 ?? 02 89 44 24 ?? E8 ?? ?? ?? ?? 83 F8 FF",
+                         "6A 08 EB 02 6A 0C 8B 0D ?? ?? ?? ?? " + size + "57 E8",
+                         "FF ?? 9C 00 00 00 " + size + "6A 00 6A 00 8B CD E8"):
+                places += find(e, what, text)
+        for m in places:
+            for k in (1, 2):
+                self.write(m.start(k), struct.pack("<I", 256), "enhance: shadow pictures 256 pixels wide instead of 128")
+
+    # Mummy, Sitting Ducks, Black Sheep games: a level file is a row of blocks, and one is read in pieces of
+    # 32 KB (Mummy 128 KB), one piece per frame. A piece becomes 1 MB, or more in the games of PIECES. The
+    # blocks are up to 1 MB, or 3 MB in Ugly Duckling and Noddy (Magic Roundabout: not checked). The game never
+    # reads more than one block at once, and its buffer always holds a whole block. Sizes are counted in
+    # sectors of 2 KB: pieces = sectors >> shift, rest = sectors & mask, so a piece must be a power of two.
+    # (The mask has the sign bit; sectors are never negative, so the code for that case doesn't matter.)
+    PIECES = {"The Ugly Duckling and Me": 2, "Noddy Taxi": 2, "The Magic Roundabout": 4}      # in MB
+
+    def _load_speed(self):
+        e, what, size = self.exe, "level loading", self.PIECES.get(self.game, 1)
+        shift = {1: 9, 2: 10, 4: 11}[size]
+        m = find(e, what, "8B C6 99 83 E2 ?? 03 C2 C1 F8 (??) 81 E6 (?? ?? ?? 80) 89 81 ?? ?? ?? ?? 79 05 4E 83 CE")[0]
+        n = find(e, what, "68 (?? ?? ?? 00) 6A 01 51 E8 ?? ?? ?? ?? 83 C4 10 3D (?? ?? ?? 00) [75|0F 85]")[0]
+        old = m.group(1)[0]
+        if u32(m.group(2)) != 0x80000000 | (1 << old) - 1 or {u32(g) for g in n.groups()} != {2048 << old}:
+            raise PatchError("could not find the code for '%s'." % what)
+        why = "enhance: read level files in pieces of %d MB per frame instead of %d KB" % (size, 2 << old)
+        self.write(m.start(1), bytes([shift]), why)
+        self.write(m.start(2), struct.pack("<I", 0x80000000 | (1 << shift) - 1), why)
+        for k in (1, 2):
+            self.write(n.start(k), struct.pack("<I", 2048 << shift), why)
 
     # ---- systemfix --------------------------------------------------------------------------
     def systemfix(self):
@@ -492,7 +566,7 @@ class Patcher:
         act = active.hex(" ").upper()
         if any(m.group(1) != active for m in loops):
             raise PatchError("could not find the code for 'message loop'.")
-        if g in ("Ratatouille", "WALL-E", "Up"):
+        if g in BINK_GAMES:
             self._no_pause(act, loops)
         if "debug" in self.chosen:
             self.note("windowed", "debug keeps the mouse pointer visible, for its menu and console")
@@ -507,8 +581,8 @@ class Patcher:
         self.write(m.start(1), active, "windowed: mouse pointer hidden while the game is active")
 
     # The message loop tests "active" twice: before it takes a message and when it is done. Both tests now
-    # wait while the "minimised" flag is set instead. "active" itself still follows the focus. (The third
-    # place that looks the same is in an unused function: a message loop for a console thread.)
+    # wait while the "minimised" flag is set instead. "active" itself still follows the focus. (A third
+    # place looks the same, but is in a function that nothing uses.)
     def _no_pause(self, active, loops):
         e = self.exe
         done = find(e, "message loop", "80 3D (%s) (00) (74) [AD|88] A0" % active,
@@ -632,6 +706,9 @@ class Patcher:
 
     # ---- debug ------------------------------------------------------------------------------
     def debug(self):
+        if self.game in NEW_ASOBO:
+            self._console64()
+            return
         self._console()
         if self.game in BLACK_SHEEP:
             self._scripts()
@@ -678,6 +755,10 @@ class Patcher:
         mask = 1 if m.lastindex == 1 else 2
         self.write(m.start(mask), b"\xFF", "debug: console tab pages and text (flag 0x%02X let through)"
                    % (~m.group(mask)[0] & 0xFF))
+        self._show_console()
+
+    def _show_console(self):
+        e = self.exe
         res = e.resource(5, 109)
         if not res:
             raise PatchError("could not find the console window (dialog resource 109).")
@@ -689,8 +770,26 @@ class Patcher:
         style = e._u32(style_at)
         self.write(style_at, struct.pack("<I", style | 0x10000000), "debug: console window shown (WS_VISIBLE)")
 
+    # The 64-bit games have the same console window. The function that sets its flags removes one of them
+    # ("and edx, 0xFFFFFFFB" or F7); the lines after it are only there to recognise the place.
+    def _console64(self):
+        e, tail = self.exe, "[F7 D2|E9|83 E2]"
+        m = find(e, "console tab pages", "83 E2 ([FB|F7]) 09 91 ?? ?? 00 00 C3 " + "CC " * 6 + tail,
+                 "83 E2 ([FB|F7]) E9 ?? ?? ?? ?? " + "CC " * 8 + tail)[0]
+        self.write(m.start(1), b"\xFF", "debug: console tab pages and text (flag 0x%02X let through)"
+                   % (~m.group(1)[0] & 0xFF))
+        self._show_console()
+        if self.game == NEW_ASOBO[0]:
+            # Rush asks a function that always says no; its "no" jump now goes to the next instruction.
+            m = find(e, "cheat codes", "FF 90 20 02 00 00 84 C0 74 (??) 44 8B 44 24 58")[0]
+            self.write(m.start(1), b"\x00", "debug: cheat button codes unlocked")
+            self.note("debug", "the cheat codes also need 'EnableDebugTools' in User.tsc")
+        if e._u32(e.dirs + 32):
+            self.note("debug", "this EXE has a digital signature, which is no longer valid after patching. Whether "
+                               "the game or Steam minds is not known")
+
     # Black Sheep games: the script loaders try <name>.tsc as plain text unless GameFlag bit 0x40000
-    # is set, and then <name>.csc (lines stored with every byte NOT-ed). Retail sets the bit in the
+    # is set, and then <name>.csc (encoded text). Retail sets the bit in the
     # GameFlag start value, so only .csc files load.
     def _scripts(self):
         self._gameflag_clear(0x40000, "script loading", "debug: plain .tsc scripts (GameFlag start value "
@@ -752,8 +851,10 @@ def patch(data, features, game=None):
     game = game or identify(data)
     p = Patcher(exe, game)
     p.chosen = features
-    for name in FEATURES if game != BINK else ["timingfix"]:
-        if name in features:
+    if game in NEW_ASOBO and set(features) - {"debug"}:
+        p.notes.append("only debug changes this game")
+    for name in FEATURES:
+        if name in features and (game not in NEW_ASOBO or name == "debug"):
             getattr(p, name)()
     return bytes(exe.d), p.log, p.notes
 
