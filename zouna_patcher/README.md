@@ -32,7 +32,7 @@ This feature replaces the pre-defined resolutions in Sitting Ducks and The Mummy
 * The game loads faster in Sitting Ducks, The Mummy 2004, Championsheep Rally, The Ugly Duckling and Me, Noddy Taxi and The Magic Roundabout. The original games used 32 KB BigFile chunks during loads (128 KB in The Mummy 2004), this is increased to 1 MB chunks in Ducks, Mummy and CSR, 2 MB chunks in Ugly and Noddy, and 4 MB chunks in Roundabout.
 
 `debug`:
-This feature enables the debugging features only really accessible by editing the executable. Only this option supports the new Zouna games: Rush: A Disney-Pixar Adventure, A Plague Tale: Innocence (Windows 7 64-bit), A Plague Tale: Requiem, Resonance: A Plague Tale Legacy (Windows 10 1607 64-bit).
+This feature enables the debugging features only really accessible by editing the executable. Only this option supports the new Zouna games: Rush: A Disney-Pixar Adventure, A Plague Tale: Innocence (Windows 7 SP1 64-bit), A Plague Tale: Requiem (Windows 10 1607 64-bit), Resonance: A Plague Tale Legacy (Windows 10 1909 64-bit).
 * WinConsole (.tsc command console)
 * WinPopupMenu (debug menu on the right mouse button or the menu bar)
 * Button codes (patching only required in WALL-E and Disney Rush)
