@@ -1,8 +1,8 @@
 ## Zouna Patcher
-This is a patcher for old games using Zouna game engine, because I was curious to see one that doesn't involve process hooks or custom code. However, it currently does not support a vast amount of games compared to alternatives and has not been extensively tested.
+This is a patcher for various games using Zouna game engine, because I was curious to see one that doesn't involve process hooks or custom code. However, it currently does not support a vast amount of versions compared to alternatives and has not been extensively tested.
 
 ### Options
-Each supported game (one of the several old Windows games by Asobo Studio or Black Sheep Studio released without copy protection) can be patched in one or several ways. Each one is turned on by default except `debug`.
+Each supported game (one of the several Windows games by Asobo Studio or Black Sheep Studio released without copy protection) can be patched in one or several ways. Each one is turned on by default except `debug`.
 
 `timingfix`:
 This feature enables various fixes and improvements to the games' timing.
@@ -10,7 +10,6 @@ This feature enables various fixes and improvements to the games' timing.
 * Sitting Ducks/The Mummy 2004/Championsheep Rally/The Ugly Duckling and Me/Noddy Taxi/The Magic Roundabout take 3-4 seconds at startup as opposed to 0.25 seconds to launch measuring the CPU speed (which should drastically reduce their speed variance between launches - in an hour or play, the difference will be 19 seconds at most instead of 4 minutes at most)
 * 64 FPS cap is applied in Ratatouille, WALL-E and Up in addition to Nemesis Strike and Garfield 2 (this also requires patching the Bink library with the patcher)
 * All Asobo games no longer have a frame rate threshold above which they speed up (500 FPS in The Mummy 2004, and in regards to Sitting Ducks if the game is played at 60 FPS for 4.5 days then it speeds up after prolonged play) and they also no longer change their game speed if played for several days straight until about a week in (e.g. Ratatouille did about 3 days in at 60 FPS)
-* Sitting Ducks/The Mummy 2004/Championsheep Rally also load the data in 1 MB chunks (as opposed to 32 KB or 128 KB) for faster loads. The Ugly Duckling and Me/Noddy Taxi use 2 MB chunks, and The Magic Roundabout uses 4 MB chunks
 
 `systemfix`:
 This feature enables various application fixes.
@@ -26,11 +25,17 @@ Additionally, the game now mutes on focus lost instead of pausing on focus lost 
 `widescreen`:
 This feature replaces the pre-defined resolutions in Sitting Ducks and The Mummy (2004) with widescreen resolutions ranging from 1280x720 to 2560x1440.
 
+`enhance`:
+* Trilinear filtering now works in Garfield 2 and Ratatouille.
+* Anisotropic filtering now works in Ratatouille, WALL-E and Up.
+* Shadow resolution is increased by 2 in Sitting Ducks, The Mummy 2004, Championsheep Rally, The Ugly Duckling and Me.
+* The game loads faster in Sitting Ducks, The Mummy 2004, Championsheep Rally, The Ugly Duckling and Me, Noddy Taxi and The Magic Roundabout. The original games used 32 KB BigFile chunks during loads (128 KB in The Mummy 2004), this is increased to 1 MB chunks in Ducks, Mummy and CSR, 2 MB chunks in Ugly and Noddy, and 4 MB chunks in Roundabout.
+
 `debug`:
-This feature enables the debugging features only really accessible by editing the executable:
-* WinConsole (TSC command console)
+This feature enables the debugging features only really accessible by editing the executable. Only this option supports the new Zouna games: Rush: A Disney-Pixar Adventure, A Plague Tale: Innocence (Windows 7 64-bit), A Plague Tale: Requiem, Resonance: A Plague Tale Legacy (Windows 10 1607 64-bit).
+* WinConsole (.tsc command console)
 * WinPopupMenu (debug menu on the right mouse button or the menu bar)
-* Button codes (patching only required in WALL-E)
+* Button codes (patching only required in WALL-E and Disney Rush)
 * TSC scripts without ciphering (patching only required in Black Sheep games)
 
 Special thanks to Sabe, felipebread and SansForSSBU (Joseph T.) for prior research.
